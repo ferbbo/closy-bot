@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import type { FetchedMedia, MediaFetcher, MediaResult } from '../contracts';
 
 const DOWNLOAD_TIMEOUT_MS = 10_000; // RN-24
@@ -8,25 +9,35 @@ const DOWNLOAD_TIMEOUT_MS = 10_000; // RN-24
  * GraphMediaFetcher (S5.0-T2): descarga media de WhatsApp Cloud API en memoria.
  * GET /{media-id} → url temporal → GET url (ambas con el token del canal).
  * No persiste nada (RN-24): solo devuelve el buffer al llamador del turno.
+ *
+ * Token (multi-cliente): el del canal WhatsApp del comercio (`channels.credentials.accessToken`,
+ * lo guarda el Embedded Signup). Con `channelId` se usa ese canal; sin él, el canal WhatsApp
+ * activo más reciente del comercio. `WHATSAPP_ACCESS_TOKEN` queda solo como respaldo
+ * (instalación de un solo comercio, Meta Sandbox), igual que el outbox dispatcher.
  */
 @Injectable()
 export class GraphMediaFetcher implements MediaFetcher {
   private readonly logger = new Logger(GraphMediaFetcher.name);
 
-  constructor(private readonly configService: ConfigService) {}
+  constructor(
+    private readonly configService: ConfigService,
+    @Optional() private readonly prisma?: PrismaService,
+  ) {}
 
   async fetch(
     merchantId: string,
-    _channelId: string | null,
+    channelId: string | null,
     mediaId: string,
     limits: { maxBytes: number },
   ): Promise<MediaResult<FetchedMedia>> {
-    const accessToken = this.configService.get<string>('WHATSAPP_ACCESS_TOKEN', '');
+    const accessToken = await this.resolveAccessToken(merchantId, channelId);
     const apiUrl = this.configService.get<string>('WHATSAPP_API_URL', 'https://graph.facebook.com');
     const apiVersion = this.configService.get<string>('WHATSAPP_API_VERSION', 'v18.0');
 
     if (!accessToken) {
-      this.logger.warn('WHATSAPP_ACCESS_TOKEN not set; media fetch skipped');
+      this.logger.warn(
+        `No WhatsApp access token for merchant=${merchantId} (channel or WHATSAPP_ACCESS_TOKEN); media fetch skipped`,
+      );
       return { ok: false, reason: 'PROVIDER_ERROR' };
     }
 
@@ -87,6 +98,31 @@ export class GraphMediaFetcher implements MediaFetcher {
       );
       return { ok: false, reason: 'PROVIDER_ERROR' };
     }
+  }
+
+  /** Token del canal del comercio; si no hay canal con token, el de la variable de entorno. */
+  private async resolveAccessToken(merchantId: string, channelId: string | null): Promise<string> {
+    const envToken = this.configService.get<string>('WHATSAPP_ACCESS_TOKEN', '') ?? '';
+    if (!this.prisma) return envToken;
+    try {
+      const channel = await this.prisma.channel.findFirst({
+        where: {
+          merchantId,
+          type: 'WHATSAPP',
+          isActive: true,
+          ...(channelId ? { id: channelId } : {}),
+        },
+        orderBy: { updatedAt: 'desc' },
+        select: { credentials: true },
+      });
+      const token = (channel?.credentials as { accessToken?: unknown } | null)?.accessToken;
+      if (typeof token === 'string' && token.trim() !== '') return token;
+    } catch (error) {
+      this.logger.warn(
+        `Channel token lookup failed for merchant=${merchantId}: ${(error as Error).message}`,
+      );
+    }
+    return envToken;
   }
 
   private async withTimeout(fn: (signal: AbortSignal) => Promise<Response>): Promise<Response> {

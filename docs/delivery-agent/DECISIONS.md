@@ -223,3 +223,6 @@
 - Con #154–#159 ya mergeados por el owner, T4 se hace en esta corrida y no espera a la de las 04:00 del 29-nov. Se re-verificó la rama integrada (unit, e2e, mvp y dev+delivery, sin regresión contra la baseline) y el PR #137 se actualizó por REST (título, cuerpo con el checklist §7 AC → test, las decisiones Tier 2 y la deuda) y se pasó a *ready for review*. **No se mergea** (Tier 3: es un merge a `dev`).
 - Los 4 errores de `pnpm lint` son `no-explicit-any` legacy (commits f139a48/45ddc2b, mar-2026) y no se tocan: están fuera de la matriz de propiedad. Se descartaron los cambios de `--fix` sobre archivos legacy.
 
+
+### D-059 · Token de media por canal (multi-cliente) · Tier 1 · post-release · 2026-11-28
+- `GraphMediaFetcher` usaba solo `WHATSAPP_ACCESS_TOKEN`: con varios comercios, voz, foto y comprobante fallaban para todos menos uno. Ahora usa `channels.credentials.accessToken` del canal WhatsApp activo del comercio (o del `channelId` si se pasa), igual que el outbox dispatcher, y deja la variable de entorno como respaldo (un solo comercio, Meta Sandbox). Sin cambios de contrato ni de schema; con el flag apagado no se ejecuta.
