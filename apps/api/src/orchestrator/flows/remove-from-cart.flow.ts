@@ -57,7 +57,8 @@ export class RemoveFromCartFlow {
     const modifyMatch = messageText.match(this.MODIFY_PATTERN);
     const cancelMatch = messageText.match(this.CANCEL_PATTERN);
 
-    this.logger.debug(`messageText: ${messageText}`);
+
+     this.logger.debug(`messageText: ${messageText}`)
     if (removeMatch) {
       action = 'remove';
       selectedIndex = parseInt(removeMatch[2], 10);
@@ -65,7 +66,7 @@ export class RemoveFromCartFlow {
       action = 'modify';
       selectedIndex = parseInt(modifyMatch[1], 10);
     } else if (cancelMatch) {
-      action = 'cancel';
+      action = 'cancel'
     } else {
       // Try bare number
       const bare = parseNumericSelection(messageText, cartItems.length);
@@ -74,9 +75,9 @@ export class RemoveFromCartFlow {
         selectedIndex = bare;
       }
     }
-    this.logger.debug(`${selectedIndex} \\\ ${action}`);
+     this.logger.debug(`${selectedIndex} \\\ ${action}`)
     if (selectedIndex == null && action === 'cancel') {
-      return this.handleCancel(merchant, conversationId);
+      return this.handleCancel(merchant, conversationId)
     }
     // AC-10: Validate index
     if (selectedIndex === null || selectedIndex < 1 || selectedIndex > cartItems.length) {
