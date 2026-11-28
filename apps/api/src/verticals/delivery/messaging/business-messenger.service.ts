@@ -4,6 +4,7 @@ import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import { OutboxService } from '../../../persistence/outbox/outbox.service';
 import { FeatureFlagsService } from '../../../common/feature-flags/feature-flags.service';
 import { maskPhone } from '../../../common/utils/pii.util';
+import { normalizePhone } from '../../../common/utils/phone.util';
 import type { BusinessMessenger, NotifyRequest, NotifyResult } from '../contracts';
 import { CustomerServiceWindowService, phoneVariants } from './customer-service-window.service';
 import { DeliveryConfigService } from '../config/delivery-config.service';
@@ -144,7 +145,7 @@ export class BusinessMessengerService implements BusinessMessenger {
       where: { id: alert.merchantId },
       select: { name: true, whatsappNumber: true },
     });
-    if (!merchant?.whatsappNumber) {
+    if (!merchant || !normalizePhone(merchant.whatsappNumber)) {
       this.logger.warn(
         `alerta_operacion skipped: merchant ${alert.merchantId} has no whatsappNumber`,
       );

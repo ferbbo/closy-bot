@@ -185,11 +185,13 @@ describe('Auth (e2e) - PR-12', () => {
 
       await authService.handleCallback('google', 'test-code-ac05', 'state', 'state');
 
+      // B2 (D-060): the login email lives in `email`; the merchant phone starts empty
       const merchant = await prisma.merchant.findFirst({
-        where: { whatsappNumber: uniqueEmail },
+        where: { email: uniqueEmail },
       });
 
       expect(merchant).toBeDefined();
+      expect(merchant?.whatsappNumber).toBe('');
       expect(merchant?.industry).toBe('retail_general');
       expect(merchant?.playbookConfig).toBeDefined();
       expect(merchant?.playbookConfig).not.toBeNull();

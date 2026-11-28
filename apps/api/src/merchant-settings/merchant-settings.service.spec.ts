@@ -14,6 +14,7 @@ describe('MerchantSettingsService', () => {
     id: 'merchant-123',
     name: 'Test Store',
     industry: Industry.ropa,
+    whatsappNumber: '+573001234567',
     playbookConfig: {
       industry: 'ropa',
       llmPrompt: {
@@ -80,11 +81,18 @@ describe('MerchantSettingsService', () => {
         id: 'merchant-123',
         name: 'Test Store',
         industry: Industry.ropa,
+        whatsappNumber: '573001234567',
         playbookConfig: mockMerchant.playbookConfig,
       });
       expect(prismaService.merchant.findUnique).toHaveBeenCalledWith({
         where: { id: 'merchant-123' },
-        select: { id: true, name: true, industry: true, playbookConfig: true },
+        select: {
+          id: true,
+          name: true,
+          industry: true,
+          whatsappNumber: true,
+          playbookConfig: true,
+        },
       });
     });
 
@@ -164,8 +172,62 @@ describe('MerchantSettingsService', () => {
       expect(prismaService.merchant.update).toHaveBeenCalledWith({
         where: { id: 'merchant-123' },
         data: { name: 'New Store Name' },
-        select: { id: true, name: true, industry: true, playbookConfig: true },
+        select: {
+          id: true,
+          name: true,
+          industry: true,
+          whatsappNumber: true,
+          playbookConfig: true,
+        },
       });
+    });
+
+    it('stores the merchant phone as digits only (B2/B3)', async () => {
+      prismaService.merchant.update.mockResolvedValue({
+        ...mockMerchant,
+        whatsappNumber: '573001234567',
+      } as never);
+
+      const result = await service.updateProfile('merchant-123', {
+        whatsappNumber: '+57 300 123 4567',
+      });
+
+      expect(prismaService.merchant.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { whatsappNumber: '573001234567' } }),
+      );
+      expect(result.whatsappNumber).toBe('573001234567');
+    });
+
+    it('clears the merchant phone with an empty string', async () => {
+      prismaService.merchant.update.mockResolvedValue({
+        ...mockMerchant,
+        whatsappNumber: '',
+      } as never);
+
+      const result = await service.updateProfile('merchant-123', { whatsappNumber: '' });
+
+      expect(prismaService.merchant.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { whatsappNumber: '' } }),
+      );
+      expect(result.whatsappNumber).toBe('');
+    });
+
+    it('rejects a phone with too few digits with the exact field', async () => {
+      await expect(
+        service.updateProfile('merchant-123', { whatsappNumber: '+57 3-0-0' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(prismaService.merchant.update).not.toHaveBeenCalled();
+    });
+
+    it('never exposes a legacy email stored in whatsappNumber', async () => {
+      prismaService.merchant.findUnique.mockResolvedValue({
+        ...mockMerchant,
+        whatsappNumber: 'dueno@restaurante.co',
+      } as never);
+
+      const result = await service.getProfile('merchant-123');
+
+      expect(result.whatsappNumber).toBe('');
     });
 
     it('should update merchant industry', async () => {

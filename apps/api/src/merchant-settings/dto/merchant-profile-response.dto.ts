@@ -9,5 +9,7 @@ export class MerchantProfileResponseDto {
   id!: string;
   name!: string;
   industry!: Industry | null;
+  /** Merchant/manager WhatsApp number, digits only ('' = not configured) */
+  whatsappNumber!: string;
   playbookConfig!: PlaybookConfig | null;
 }

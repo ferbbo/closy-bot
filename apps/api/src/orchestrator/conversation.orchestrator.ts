@@ -31,6 +31,7 @@ import { MemoryConfigService } from '../common/config/memory-config.service'; //
 import { VerticalRouterService } from '../verticals/vertical-router.service'; // Delivery vertical (S1.1-T4)
 import { parseNumericSelection } from '../common/helpers/selection-helpers'; // PR-04.2
 import { CartService } from '../services/cart.service'; // PR-04.2
+import { isSamePhone } from '../common/utils/phone.util';
 
 export interface OrchestratorInput {
   messageId: string;
@@ -145,7 +146,8 @@ export class ConversationOrchestrator {
 
     // PR-05.1 AC-02, AC-03: Bifurcation — merchant vs. customer routing
     // Detect if sender is the merchant (by whatsappNumber match)
-    if (merchant.whatsappNumber && input.from === merchant.whatsappNumber) {
+    // Meta sends `from` without "+"; the stored number may have it (isSamePhone ignores formatting)
+    if (isSamePhone(input.from, merchant.whatsappNumber)) {
       return this.handleMerchantAdminMessage(input, merchant.id);
     }
 

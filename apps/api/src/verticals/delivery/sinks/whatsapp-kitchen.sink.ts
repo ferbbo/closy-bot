@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
+import { normalizePhone } from '../../../common/utils/phone.util';
 import { ORDER_SINKS, type KitchenTicket, type OrderSink } from '../contracts';
 import { BusinessMessengerService } from '../messaging/business-messenger.service';
 import { formatCop } from '../presenters/cart.presenter';
@@ -27,7 +28,7 @@ export class WhatsAppKitchenSink implements OrderSink {
       where: { id: merchantId },
       select: { whatsappNumber: true },
     });
-    if (!merchant?.whatsappNumber) {
+    if (!merchant || !normalizePhone(merchant.whatsappNumber)) {
       this.logger.warn(`Merchant ${merchantId} has no whatsappNumber: kitchen ticket not sent`);
       return;
     }
