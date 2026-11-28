@@ -5,7 +5,7 @@
 
 ## Lock
 ```
-LOCK: run-20261128-1408 since 2026-11-28T14:08:00-05:00
+LOCK: free
 ```
 Formato cuando está tomado: `LOCK: run-<YYYYMMDD-HHmm> since <ISO-8601 -05:00>`.
 Si existe un lock con menos de 110 minutos de antigüedad, la corrida nueva **no trabaja**: reporta "corrida anterior activa" y termina.
@@ -110,3 +110,4 @@ Revisar en el PR final (⚠️ Tier 2/criterio):
 | run-20261128-0809 | 2026-11-28 08:09 | 2026-11-28 08:40 | S5.5-T2 (re-verificación integrada) + S5.5-T4 (release) | ✅ El owner mergeó #154–#159 → **21/21 slices MERGED**. Rama integrada @ 47d14d3: tsc 0 errores · unit 1727/1732 (mismos 5 fallos de la baseline) · e2e 225/349 con la misma lista de 121 fallos legacy, idéntica en modo mvp y en dev+delivery. Lint: 4 errores `no-explicit-any` legacy preexistentes (fuera de la vertical). PR #137 actualizado (checklist §7, Tier 2, deuda) y pasado a *ready for review*; no se mergea | Revisión humana y merge de #137. Las corridas siguientes de la ventana solo verifican que la rama siga verde (no quedan slices) |
 | run-20261128-1008 | 2026-11-28 10:08 | 2026-11-28 10:12 | ninguno (solo chequeo de estado) | ⏸️ 21/21 MERGED y sin slices pendientes. Rama @ 500310e: el código es idéntico al verificado en run-0809 (desde 47d14d3 solo cambiaron STATUS/DECISIONS), `dev` sigue en dcd6783 (sin conflictos nuevos) y el PR #137 sigue *ready for review* sin reviews ni comentarios → no se re-corrieron tsc/unit/e2e. Lock libre al entrar y al salir | Revisión humana y merge de #137. Si hay comentarios de review o `dev` avanza, la corrida siguiente los atiende/re-verifica |
 | run-20261128-1209 | 2026-11-28 12:09 | 2026-11-28 12:13 | ninguno (solo chequeo de estado) | ⏸️ 21/21 MERGED y sin slices pendientes. Rama @ 940025b: desde 47d14d3 (verificado en run-0809) solo cambiaron STATUS/DECISIONS, `dev` sigue en dcd6783 (merge limpio, `mergeable_state: clean`) y el PR #137 sigue abierto y *ready for review*, sin reviews, comentarios ni checks → no se re-corrieron tsc/unit/e2e. Lock libre al entrar y al salir | Revisión humana y merge de #137. Si hay comentarios de review o `dev` avanza, la corrida siguiente los atiende/re-verifica |
+| run-20261128-1408 | 2026-11-28 14:08 | 2026-11-28 14:12 | ninguno (solo chequeo de estado) | ⏸️ 21/21 MERGED y sin slices pendientes. Rama @ 7912ff5 al entrar: desde 47d14d3 (verificado en run-0809) solo cambiaron STATUS/DECISIONS, `dev` sigue en dcd6783 (merge local limpio) y el PR #137 sigue abierto y *ready for review*, sin reviews, comentarios ni hilos → no se re-corrieron tsc/unit/e2e. Lock libre al entrar y al salir | Revisión humana y merge de #137. Si hay comentarios de review o `dev` avanza, la corrida siguiente los atiende/re-verifica |
