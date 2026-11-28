@@ -33,6 +33,7 @@ import {
 } from '../../verticals/delivery/messaging/template-webhook.handler';
 import { FeatureFlagsService } from '../../common/feature-flags/feature-flags.service';
 import { BurstBufferService } from '../../verticals/delivery/burst/burst-buffer.service';
+import { isSamePhone } from '../../common/utils/phone.util';
 
 /**
  * Controller for WhatsApp webhooks (Meta WhatsApp Cloud API)
@@ -383,7 +384,7 @@ export class WhatsAppController {
   ): Promise<boolean> {
     const { merchant, channel } = resolution;
     if (!this.featureFlags.isDeliveryEnabled || merchant.industry !== 'restaurante') return false;
-    if (merchant.whatsappNumber && dto.from === merchant.whatsappNumber) return false;
+    if (isSamePhone(dto.from, merchant.whatsappNumber)) return false;
     if (merchant.botPaused || merchant.status !== 'active') return false;
 
     let burst: BurstBufferService;

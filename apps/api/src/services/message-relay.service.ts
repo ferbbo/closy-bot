@@ -10,6 +10,7 @@ import { OrderRepository } from '../persistence/repositories/order.repository';
 import { OutboxRepository } from '../persistence/repositories/outbox.repository';
 import { ConversationRepository } from '../persistence/repositories/conversation.repository';
 import { MessageLogRepository } from '../persistence/repositories/message-log.repository';
+import { isSamePhone } from '../common/utils/phone.util';
 
 /**
  * MessageRelayService
@@ -72,7 +73,7 @@ export class MessageRelayService {
     });
 
     // Edge case: merchant self-messaging (REQ-05)
-    if (merchant?.whatsappNumber && order.customerPhone === merchant.whatsappNumber) {
+    if (isSamePhone(order.customerPhone, merchant?.whatsappNumber)) {
       return `❌ No puedes enviarte mensajes a ti mismo`;
     }
 

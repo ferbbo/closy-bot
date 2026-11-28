@@ -554,6 +554,19 @@ describe('ConversationOrchestrator', () => {
         expect(result.shouldSend).toBe(true);
         expect(result.response).toBe('✅ Pedido ORD-001 confirmado');
       });
+
+      it('B3: recognizes the merchant when Meta sends "from" without "+" (stored with "+")', async () => {
+        const result = await orchestrator.process({
+          messageId: 'msg-merchant-002',
+          from: '573001111111', // Meta format; merchant.whatsappNumber is '+573001111111'
+          receiverPhoneId: 'phone-id-123',
+          text: 'confirmar ORD-001',
+          timestamp: new Date(),
+        });
+
+        expect(routeDecisionService.classifyAndRoute).not.toHaveBeenCalled();
+        expect(result.response).toBe('✅ Pedido ORD-001 confirmado');
+      });
     });
 
     describe('PR-05.1 AC-03: Customer messages follow normal pipeline', () => {

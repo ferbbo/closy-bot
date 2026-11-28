@@ -52,7 +52,8 @@ model InboundMessage {
 model Merchant {
   id             String    @id @default(cuid())
   name           String
-  whatsappNumber String    @map("whatsapp_number")
+  whatsappNumber String    @map("whatsapp_number") // Teléfono del encargado/comercio (comandas, avisos, comandos). '' = sin configurar
+  email          String?   @map("email") // Email del dueño (login OIDC). Antes se guardaba en whatsappNumber
   apiKey         String    @unique @map("api_key")
   industry       Industry? // PR-11: Playbook industry
   playbookConfig Json?     @map("playbook_config") // PR-11: Custom playbook overrides
@@ -73,6 +74,7 @@ model Merchant {
   orders         Order[] // PR-05: Orders
   tickets        Ticket[] // PR-07: Support tickets
 
+  @@index([email])
   @@map("merchants")
 }
 

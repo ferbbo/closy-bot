@@ -123,6 +123,39 @@ describe('MerchantSettings (e2e) - PR-15', () => {
     });
   });
 
+  describe('B2/B3: PATCH /merchants/me sets the merchant WhatsApp number', () => {
+    it('hides a legacy email stored in whatsappNumber', async () => {
+      const response = await request(app.getHttpServer())
+        .get('/merchants/me')
+        .set('Cookie', [`session_id=${sessionId}`])
+        .expect(200);
+
+      expect(response.body.whatsappNumber).toBe('');
+    });
+
+    it('stores the number as digits only and returns it', async () => {
+      const response = await request(app.getHttpServer())
+        .patch('/merchants/me')
+        .set('Cookie', [`session_id=${sessionId}`])
+        .send({ whatsappNumber: '+57 300 123 4567' })
+        .expect(200);
+
+      expect(response.body.whatsappNumber).toBe('573001234567');
+      const updated = await prisma.merchant.findUnique({ where: { id: testMerchant.id } });
+      expect(updated?.whatsappNumber).toBe('573001234567');
+    });
+
+    it('rejects a value that is not a phone with 400', async () => {
+      const response = await request(app.getHttpServer())
+        .patch('/merchants/me')
+        .set('Cookie', [`session_id=${sessionId}`])
+        .send({ whatsappNumber: 'dueno@restaurante.co' })
+        .expect(400);
+
+      expect(JSON.stringify(response.body)).toContain('whatsappNumber');
+    });
+  });
+
   describe('AC-05: PUT /merchants/me/playbook replaces config', () => {
     it('should replace entire playbookConfig', async () => {
       const newConfig = {

@@ -29,6 +29,11 @@ describe('AuthService (AC-08, AC-09)', () => {
             merchant: {
               findFirst: jest.fn(),
               create: jest.fn(),
+              // Realistic default: returns the merchant with the updated fields
+              update: jest.fn(async ({ where, data }: { where: { id: string }; data: object }) => ({
+                id: where.id,
+                ...data,
+              })),
             },
           },
         },
@@ -188,6 +193,75 @@ describe('AuthService (AC-08, AC-09)', () => {
           playbookConfig: expect.objectContaining({ industry: 'retail_general' }),
         }),
       });
+    });
+
+    it('B2: stores the login email in `email` and leaves the merchant phone empty', async () => {
+      const mockUserInfo = { sub: 'new-sub-9', email: 'dueno@restaurante.co', name: 'Dueño' };
+      jest.spyOn(googleProvider, 'exchangeCodeForTokens').mockResolvedValue({ idToken: 'x' });
+      jest.spyOn(googleProvider, 'getUserInfo').mockResolvedValue(mockUserInfo);
+      jest.spyOn(prismaService.merchantIdentity, 'findUnique').mockResolvedValue(null);
+      jest.spyOn(prismaService.merchant, 'findFirst').mockResolvedValue(null);
+      jest.spyOn(prismaService.merchant, 'create').mockResolvedValue({
+        id: 'm-9',
+        email: 'dueno@restaurante.co',
+        whatsappNumber: '',
+      } as never);
+      jest.spyOn(prismaService.merchantIdentity, 'create').mockResolvedValue({} as never);
+      jest.spyOn(sessionService, 'create').mockResolvedValue({ sessionId: 's-9' } as never);
+
+      await service.handleCallback('google', 'code', 'st', 'st');
+
+      expect(prismaService.merchant.findFirst).toHaveBeenCalledWith({
+        where: {
+          OR: [{ email: 'dueno@restaurante.co' }, { whatsappNumber: 'dueno@restaurante.co' }],
+        },
+      });
+      expect(prismaService.merchant.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ email: 'dueno@restaurante.co', whatsappNumber: '' }),
+      });
+      expect(prismaService.merchant.update).not.toHaveBeenCalled();
+    });
+
+    it('B2: moves a legacy email out of whatsappNumber on login', async () => {
+      const legacy = { id: 'm-old', email: null, whatsappNumber: 'viejo@restaurante.co' };
+      jest.spyOn(googleProvider, 'exchangeCodeForTokens').mockResolvedValue({ idToken: 'x' });
+      jest
+        .spyOn(googleProvider, 'getUserInfo')
+        .mockResolvedValue({ sub: 'sub-old', email: 'viejo@restaurante.co', name: 'Viejo' });
+      jest
+        .spyOn(prismaService.merchantIdentity, 'findUnique')
+        .mockResolvedValue({ merchant: legacy } as never);
+      jest.spyOn(prismaService.merchant, 'update').mockResolvedValue({
+        ...legacy,
+        email: 'viejo@restaurante.co',
+        whatsappNumber: '',
+      } as never);
+      jest.spyOn(sessionService, 'create').mockResolvedValue({ sessionId: 's-old' } as never);
+
+      const result = await service.handleCallback('google', 'code', 'st', 'st');
+
+      expect(prismaService.merchant.update).toHaveBeenCalledWith({
+        where: { id: 'm-old' },
+        data: { email: 'viejo@restaurante.co', whatsappNumber: '' },
+      });
+      expect(result.merchant.whatsappNumber).toBe('');
+    });
+
+    it('B2: a failed legacy migration never blocks the login', async () => {
+      const legacy = { id: 'm-old', email: null, whatsappNumber: 'viejo@restaurante.co' };
+      jest.spyOn(googleProvider, 'exchangeCodeForTokens').mockResolvedValue({ idToken: 'x' });
+      jest
+        .spyOn(googleProvider, 'getUserInfo')
+        .mockResolvedValue({ sub: 'sub-old', email: 'viejo@restaurante.co', name: 'Viejo' });
+      jest
+        .spyOn(prismaService.merchantIdentity, 'findUnique')
+        .mockResolvedValue({ merchant: legacy } as never);
+      jest.spyOn(prismaService.merchant, 'update').mockRejectedValue(new Error('db down'));
+      jest.spyOn(sessionService, 'create').mockResolvedValue({ sessionId: 's-old' } as never);
+
+      const result = await service.handleCallback('google', 'code', 'st', 'st');
+
+      expect(result.sessionId).toBe('s-old');
     });
   });
 });
