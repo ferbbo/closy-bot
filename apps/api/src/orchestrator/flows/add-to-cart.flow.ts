@@ -309,9 +309,7 @@ export class AddToCartFlow {
         stock = String(totalStock);
       }
     } catch (error) {
-      this.logger.warn(
-        `showProductDetails catalog lookup failed: ${(error as Error).message}`,
-      );
+      this.logger.warn(`showProductDetails catalog lookup failed: ${(error as Error).message}`);
     }
 
     return this.playbookService.getMessage(merchant, 'searchViewDetails', {
