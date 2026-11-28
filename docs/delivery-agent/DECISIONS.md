@@ -226,3 +226,9 @@
 
 ### D-059 · Token de media por canal (multi-cliente) · Tier 1 · post-release · 2026-11-28
 - `GraphMediaFetcher` usaba solo `WHATSAPP_ACCESS_TOKEN`: con varios comercios, voz, foto y comprobante fallaban para todos menos uno. Ahora usa `channels.credentials.accessToken` del canal WhatsApp activo del comercio (o del `channelId` si se pasa), igual que el outbox dispatcher, y deja la variable de entorno como respaldo (un solo comercio, Meta Sandbox). Sin cambios de contrato ni de schema; con el flag apagado no se ejecuta.
+
+### D-060 · Email del dueño y número del encargado separados (B2/B3) · Tier 2 · post-release · 2026-11-28
+- El login OIDC guardaba el email del dueño en `merchants.whatsapp_number`, que es el destino de comandas, alertas y avisos legacy (handoff, pagos, tickets) y la clave para reconocer al encargado. Ningún comercio creado por login podía operar.
+- ⚠️ Cambio aditivo de schema: `merchants.email` (nullable, indexado). El login escribe ahí y deja `whatsappNumber = ''`; los comercios antiguos se migran en su siguiente login (best-effort, nunca bloquea el login) o con un `UPDATE` documentado en `PRODUCCION.md` fase 3. `GET /auth/me` devuelve el email desde `email`.
+- ⚠️ DTO legacy `UpdateMerchantDto` suma `whatsappNumber` (opcional): `PATCH /merchants/me` lo valida y lo guarda solo con dígitos; `GET/PATCH /merchants/me` lo devuelven (campo nuevo, aditivo). Es un arreglo del MVP (comandos del comercio), no B2: sin feature flag.
+- `isSamePhone` (solo dígitos, nunca un email) reemplaza la comparación exacta en el orquestador, el desvío de ráfagas y el reenvío de mensajes (B3). La comanda y `alerta_operacion` no se envían si el número no es un teléfono.

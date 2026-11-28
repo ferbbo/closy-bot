@@ -1,7 +1,7 @@
 # Alta de un restaurante — instalación y configuración por cliente
 
 > Se repite **por cada restaurante**. Requiere que la plataforma ya esté en producción ([`PRODUCCION.md`](./PRODUCCION.md)), con `FEATURES_MODE=full` y `DELIVERY_ENABLED=true`.
-> Los ejemplos usan `https://api.<dominio>`. Todo lo que dice **(workaround)** existe porque el bloqueante correspondiente de `PRODUCCION.md` §2 aún no está corregido en el código; cuando se corrija, ese paso cambia.
+> Los ejemplos usan `https://api.<dominio>`. Donde un paso depende de una limitación pendiente del código (cookie de sesión del comercio, API key leída de la BD), se indica el bloqueante de `PRODUCCION.md` §2 que la resolvería.
 
 ## Resumen
 
@@ -9,7 +9,7 @@
 |---|---|---|---|
 | 1 | Recopilar datos del restaurante | Operador + restaurante | 30–60 min |
 | 2 | Cuenta en el dashboard e industria `restaurante` | Restaurante + operador | 10 min |
-| 3 | Número del encargado **(workaround)** | Operador | 5 min |
+| 3 | Número del encargado | Operador | 2 min |
 | 4 | Conectar WhatsApp (Embedded Signup) | Restaurante (con el operador) | 15–30 min |
 | 5 | Registrar las 10 plantillas | Operador | 10 min + espera de aprobación de Meta **(verificar tiempos)** |
 | 6 | Cargar el catálogo | Operador | 30–60 min |
@@ -75,25 +75,25 @@ Formulario mínimo. Sin los marcados con ★ el bot **no cotiza ni confirma** (p
    ```
    Respuesta esperada: `"industry": "restaurante"`. Con eso, el preset de configuración comercial queda **vacío a propósito** (D-024): nada de medios de pago ni tarifas por defecto.
 
-> Si la consulta del paso 2 no encuentra `merchant_identities.email`, buscar por `merchants.whatsapp_number = '<email>'` (el login guarda el email ahí; ver B2).
+> El email del dueño también queda en `merchants.email`.
 
 ---
 
-## Paso 3 — Número del encargado **(workaround de B2/B3)**
+## Paso 3 — Número del encargado
 
-Hoy no hay endpoint para fijarlo y el login guardó el email en ese campo. Se hace por SQL, **sin "+"** y con indicativo de país:
+Es el celular que recibe las comandas y las alertas, y desde el que el encargado escribe comandos. Debe ser distinto al número del bot. Se acepta con o sin "+", espacios o guiones; se guarda solo con dígitos.
 
-```sql
-UPDATE merchants SET whatsapp_number = '573001234567' WHERE id = '<merchant_id>';
+```bash
+curl -X PATCH "$API/merchants/me" \
+  -H "Cookie: session_id=$SID" -H "Content-Type: application/json" \
+  -d '{ "whatsappNumber": "+57 300 123 4567" }'
 ```
 
-- Sin "+": Meta envía el remitente sin "+" y la comparación es exacta. El envío de la comanda funciona igual.
-- El login sigue funcionando (se resuelve por `merchant_identities`).
+Respuesta esperada: `"whatsappNumber": "573001234567"`. Un valor que no es teléfono, o con menos de 8 o más de 15 dígitos, responde `400`.
+
+- Mientras esté vacío, la comanda y las alertas no se envían (queda un aviso en los logs) y nadie es reconocido como encargado.
+- El reconocimiento compara solo los dígitos, así que funciona aunque Meta envíe el número sin "+".
 - Verificación en el paso 8: el encargado escribe `ayuda` al número del bot y recibe la lista de comandos.
-
-Cuando B2/B3 estén corregidos, este paso pasa a ser un campo en el dashboard o un `PATCH`.
-
----
 
 ## Paso 4 — Conectar WhatsApp (Embedded Signup)
 
@@ -336,7 +336,7 @@ Puntos a explicar: `42`, `ORD-42` y `ORD-0042` valen igual; el bot **nunca** con
 | Agotado del día | El encargado: `agotado …` / `disponible …` |
 | Cierre imprevisto | El encargado: `cerrar tienda` / `abrir tienda` |
 | Zonas, horario, tarifas, medios de pago | `PATCH /merchants/me/config` (solo los campos que cambian) |
-| Nuevo número del encargado | Paso 3 (SQL) mientras exista el workaround |
+| Nuevo número del encargado | Paso 3 (`PATCH /merchants/me`) |
 | Plantilla rechazada o recategorizada | Paso 5 |
 | Token revocado / número desconectado | Repetir el paso 4 (actualiza el canal existente) |
 
@@ -355,7 +355,7 @@ Los cambios en la BD se reflejan en el siguiente mensaje: un resumen hecho antes
 | Síntoma | Causa probable | Solución |
 |---|---|---|
 | El bot responde "Tienda en configuración" | `status` ≠ `active` | Paso 10.1 |
-| El encargado escribe comandos y el bot le responde como cliente | `whatsapp_number` con email, con "+" o con otro número | Paso 3 |
+| El encargado escribe comandos y el bot le responde como cliente | Número del encargado vacío o distinto al celular desde el que escribe | Paso 3 |
 | No llega la comanda | Mismo que arriba, o plantilla `comanda_nuevo_pedido` no aprobada | Pasos 3 y 5 |
 | El bot dice que no tiene zonas/horario y pasa a una persona | Configuración comercial incompleta | Paso 7 |
 | `403` en `PATCH /merchants/me/config` | Industria distinta de `restaurante` o vertical apagada | Paso 2 / `DELIVERY_ENABLED` |
@@ -368,7 +368,7 @@ Los cambios en la BD se reflejan en el siguiente mensaje: un resumen hecho antes
 
 - [ ] Paso 1 datos completos (★)
 - [ ] Paso 2 comercio con `industry = restaurante`
-- [ ] Paso 3 número del encargado sin "+"
+- [ ] Paso 3 número del encargado configurado (`GET /merchants/me` lo muestra)
 - [ ] Paso 4 canal `connected` y webhook suscrito
 - [ ] Paso 5 las 10 plantillas `APPROVED` + `UTILITY`
 - [ ] Paso 6 catálogo importado y revisado

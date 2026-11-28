@@ -19,7 +19,7 @@
 | Imágenes de productos | **Cloudflare R2** |
 | Login del dashboard | **Google** y **Microsoft** (OIDC) |
 | Activación de la vertical | `FEATURES_MODE=full` + `DELIVERY_ENABLED=true`. Solo afecta a comercios con `industry = restaurante` |
-| Antes del primer cliente | Resolver los **bloqueantes P0 de la §2**. Sin eso, la comanda y los comandos del encargado no funcionan con clientes reales |
+| Antes del primer cliente | Resolver los **bloqueantes P0 de la §2** (B1 pendiente; B2 y B3 resueltos en #PRNUM) |
 
 Orden de ejecución: §2 bloqueantes → §3 proveedores → §4 variables → §5 paso a paso → §6 configuración mínima → §8 operación. El escalado (§7) se aplica cuando se cruzan los umbrales.
 
@@ -76,8 +76,8 @@ Encontrados al revisar el código para este documento. Los **P0** impiden atende
 | # | Prioridad | Problema (verificado en el código) | Impacto | Acción |
 |---|---|---|---|---|
 | B1 | **P0** | `apps/api/Dockerfile` termina en `CMD ["pnpm","dev"]` (modo desarrollo, `nest start --watch`), con `EXPOSE 4000` mientras la app escucha en `PORT=3000`. El del dashboard corre `dev:dashboard`. | Producción en modo watch, sin build, más memoria y arranques lentos; puerto mal declarado | Dockerfile de producción: `pnpm install --frozen-lockfile` → `pnpm db:generate` → `pnpm --filter @closy-bot/api build` → imagen final con `node dist/main`, `ENV NODE_ENV=production`, `EXPOSE 3000`. Dashboard: desplegar en Vercel (no usa Dockerfile) |
-| B2 | **P0** | `merchant.whatsappNumber` guarda el **email** del dueño en los comercios creados por login Google/Microsoft (`auth.service.ts`: `whatsappNumber: email // TODO`). Ese mismo campo se usa para: enviar la comanda (`whatsapp-kitchen.sink.ts`), enviar `alerta_operacion` (`business-messenger.service.ts`) y reconocer al encargado (`conversation.orchestrator.ts`). No hay endpoint para cambiarlo (`UpdateMerchantDto` solo acepta `name` e `industry`). | Ningún restaurante real recibe comandas ni alertas, y sus comandos (`preparando`, `agotado`…) se tratan como mensajes de cliente | Corrección de código: campo `email` propio en `Merchant` (cambio aditivo) + campo/endpoint para el número del encargado. **Mientras tanto**, workaround por SQL en el alta de cada cliente (ver `ALTA-CLIENTE.md` paso 3) |
-| B3 | **P0** | El reconocimiento del encargado compara exacto `input.from === merchant.whatsappNumber`. Meta envía `from` sin "+" (ej. `573001234567`). | Si el número se guarda con "+", el encargado no se reconoce | Normalizar ambos lados (quitar "+" y espacios) en el orquestador. Workaround: guardar el número **sin "+"** (el envío funciona igual porque el outbound quita el "+") |
+| B2 | **P0 · resuelto en #PRNUM** | `merchant.whatsappNumber` guardaba el **email** del dueño en los comercios creados por login Google/Microsoft (`auth.service.ts`: `whatsappNumber: email // TODO`). Ese mismo campo se usa para: enviar la comanda (`whatsapp-kitchen.sink.ts`), enviar `alerta_operacion` (`business-messenger.service.ts`) y reconocer al encargado (`conversation.orchestrator.ts`). No hay endpoint para cambiarlo (`UpdateMerchantDto` solo acepta `name` e `industry`). | Ningún restaurante real recibía comandas ni alertas, y sus comandos (`preparando`, `agotado`…) se trataban como mensajes de cliente. También afectaba los avisos legacy al comercio (handoff, pagos, tickets) | **Resuelto:** columna `merchants.email` (aditiva), el login ya no escribe en `whatsappNumber`, migración automática en el siguiente login y `PATCH /merchants/me { whatsappNumber }` (ver `ALTA-CLIENTE.md` paso 3) |
+| B3 | **P0 · resuelto en #PRNUM** | El reconocimiento del encargado comparaba exacto `input.from === merchant.whatsappNumber`. Meta envía `from` sin "+" (ej. `573001234567`). | Si el número se guardaba con "+", el encargado no se reconocía | **Resuelto:** `isSamePhone` compara solo dígitos en el orquestador, el desvío de ráfagas y el reenvío de mensajes; `PATCH /merchants/me` guarda solo dígitos |
 | B4 | **P1** | `WHATSAPP_API_VERSION=v18.0` (default en código y `.env.example`). | Meta retira versiones de Graph API con el tiempo **(verificar la versión vigente y el calendario de retiro en developers.facebook.com)** | Subir a la versión vigente y correr la suite e2e + prueba de humo con Closy-bot-qa |
 | B5 | **P1** | `channels.credentials` guarda el token de cada cliente **sin cifrar** (`schema.prisma`: `TODO: encrypt in future`). | Un volcado de la BD expone los tokens de todos los clientes | Cifrado a nivel de aplicación (AES-GCM con clave en secreto de Fly) o pgsodium/Vault de Supabase. Mientras tanto: acceso a la BD restringido, backups cifrados |
 | B6 | **P1** | `docs/architecture/deployment-strategy.md` describe políticas **RLS**, pero el código no fija `app.current_tenant` (0 referencias). | Activar ese script de RLS tal cual bloquearía consultas si la app se conecta con un rol sin `BYPASSRLS`, o no protegería nada si se conecta como dueño | **No ejecutar** el script de RLS en esta etapa. El aislamiento hoy es por `merchantId` en cada consulta (cubierto por tests). Si se quiere RLS, es un proyecto aparte |
@@ -87,7 +87,7 @@ Encontrados al revisar el código para este documento. Los **P0** impiden atende
 
 | B10 | P2 | No hay endpoints de administración: la configuración del comercio (`PATCH /merchants/me/config`, `/merchants/me/playbook`, `POST /onboarding/activate`) solo acepta la cookie de sesión **del propio comercio**, y la vertical no tiene pantallas en el dashboard. | En el alta, el operador debe usar la cookie de la sesión del restaurante (ver `ALTA-CLIENTE.md`); no escala más allá de pocos clientes | Endpoints de operador con rol propio (actuar sobre un `merchantId`) o pantallas de configuración de domicilios en el dashboard |
 
-Dueño sugerido: B1–B3 antes del piloto; B4–B6 antes del segundo cliente; B7–B10 en la fase de crecimiento.
+Dueño sugerido: B1 antes del piloto; B4–B6 antes del segundo cliente; B7–B10 en la fase de crecimiento.
 
 ---
 
@@ -254,7 +254,7 @@ Checklist: el arranque falla si falta `DATABASE_URL` o `DASHBOARD_URL` (Joi). Re
 
 ### Fase 1 — Código listo para producción
 1. Mergear #137 a `dev` (revisión humana; revisar D-041 y D-016) y luego a `main` según el flujo del repo.
-2. Resolver **B1, B2, B3** (§2) en un PR propio con tests.
+2. Resolver **B1** (§2) en un PR propio. B2 y B3 ya están resueltos (#PRNUM).
 3. Subir `WHATSAPP_API_VERSION` (B4) y correr la suite completa.
 4. CI recomendado (no existe en el repo): GitHub Actions con `tsc --noEmit`, `pnpm lint`, unit, e2e contra Postgres de servicio y `FEATURES_MODE=mvp` e2e; deploy a Fly solo desde `main`.
 
@@ -272,7 +272,13 @@ Checklist: el arranque falla si falta `DATABASE_URL` o `DASHBOARD_URL` (Joi). Re
    DATABASE_URL="<directa :5432>" npx prisma db push --schema=prisma/schema.prisma
    ```
 3. Si pide `--accept-data-loss`: es por el unique nuevo de `cart_items` (`[cartId, variantId, notes]`, superconjunto del anterior, D-016). No hay pérdida real. Revisar el mensaje: si menciona **cualquier otra** tabla o columna, **parar** y revisar.
-4. No correr `db:seed:delivery` en producción (crea el comercio demo "Burger Barrio").
+4. Si la BD ya tiene comercios creados por login antes de #PRNUM, mover su email fuera del campo del teléfono (también se hace solo en su siguiente login):
+   ```sql
+   UPDATE merchants SET email = whatsapp_number, whatsapp_number = ''
+   WHERE whatsapp_number LIKE '%@%' AND email IS NULL;
+   ```
+   Después, cada comercio configura el número del encargado (`ALTA-CLIENTE.md` paso 3).
+5. No correr `db:seed:delivery` en producción (crea el comercio demo "Burger Barrio").
 
 ### Fase 4 — Primer deploy con la vertical apagada
 1. `fly deploy`.
@@ -346,7 +352,7 @@ Disponibilidad: con una máquina, un reinicio o deploy deja la API caída unos s
 ### 7.3 Etapas
 | Etapa | Restaurantes | Infraestructura | Cambios de código |
 |---|---|---|---|
-| **Piloto** | 1–10 | §6 | B1–B3 |
+| **Piloto** | 1–10 | §6 | B1 |
 | **Crecimiento** | 10–50 | 2 máquinas `shared-cpu-2x` / 2 GB (alta disponibilidad, deploys sin corte); Supabase con compute mediano y PITR; Groq con límites ampliados; `OUTBOX_BATCH_SIZE=25` | B4–B6, **B9** (schedulers en una sola instancia o grupo `worker`), endpoint de API key (B7), CI con deploy |
 | **Escala** | 50–300 | Separar procesos en Fly: grupo `web` (webhook + REST, 2–4 máquinas `performance-1x`) y grupo `worker` (schedulers + outbox, 1–2 máquinas). Supabase compute grande; réplica de lectura para reportes si hace falta | ACK asíncrono del webhook (guardar el mensaje y procesarlo en el worker vía tabla de entrada con `SKIP LOCKED`, mismo patrón que el outbox); límite de concurrencia/cola por comercio hacia Groq; cifrado de credenciales con KMS; métricas por comercio |
 | **Más de 300** | — | Evaluar sharding por grupo de comercios o BD por tenant grande (ya previsto en `deployment-strategy.md`) | Según medición |
@@ -426,7 +432,7 @@ active ──(baja)──► paused + canal desactivado + WABA desvinculado + re
 
 ## 10. Checklist de salida a producción
 
-- [ ] B1 Dockerfile de producción · B2 número del encargado · B3 normalización del "+"
+- [ ] B1 Dockerfile de producción (B2 y B3 resueltos en #PRNUM)
 - [ ] Versión de Graph API actualizada (B4)
 - [ ] Verificación del negocio de Closy + App Review / Tech Provider aprobados; app en modo Live
 - [ ] Supabase Pro en la región elegida; backups activos

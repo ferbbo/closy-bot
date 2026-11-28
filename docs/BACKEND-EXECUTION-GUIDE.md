@@ -884,9 +884,31 @@ curl -X PATCH http://localhost:3000/merchants/me \
   "id": "clxxx...",
   "name": "Mi Nueva Tienda",
   "industry": "ropa",
+  "whatsappNumber": "573001234567",
   "playbookConfig": null
 }
 ```
+
+#### 2b. Número de WhatsApp del encargado
+
+Es el teléfono que recibe comandas, avisos de handoff, pagos y alertas, y desde el que el encargado
+escribe comandos (`preparando 42`, `agotado coca 400`, `confirmar ORD-001`…). Se acepta con o sin "+",
+espacios o guiones, y se guarda solo con dígitos. `""` lo borra.
+
+```bash
+curl -X PATCH http://localhost:3000/merchants/me \
+  -H "Cookie: session_id=<tu-session-id>" \
+  -H "Content-Type: application/json" \
+  -d '{ "whatsappNumber": "+57 300 123 4567" }'
+```
+
+**Respuesta (200):** perfil con `"whatsappNumber": "573001234567"`.
+**Errores (400):** valor que no es un teléfono, o con menos de 8 / más de 15 dígitos (incluido el indicativo).
+El reconocimiento del encargado compara solo los dígitos: Meta envía el remitente sin "+".
+
+> Antes, el login con Google/Microsoft guardaba el email del dueño en este campo. Ahora el email va en
+> `merchants.email`; los comercios antiguos se migran solos en su siguiente login (o con el SQL de
+> `docs/delivery-agent/PRODUCCION.md` fase 3) y quedan con el número vacío hasta configurarlo.
 
 #### 3. Cambiar Industria
 
