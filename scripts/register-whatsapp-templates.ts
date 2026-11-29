@@ -9,7 +9,7 @@
  *   WABA_ID                         WhatsApp Business Account ID
  *   WHATSAPP_ACCESS_TOKEN           token del canal (system user) con whatsapp_business_management
  *   WHATSAPP_API_URL   (opcional)   por defecto https://graph.facebook.com (el Meta Sandbox lo sobreescribe)
- *   WHATSAPP_API_VERSION (opcional) por defecto v18.0
+ *   WHATSAPP_API_VERSION (opcional) por defecto DEFAULT_WHATSAPP_API_VERSION (v27.0)
  *   TEMPLATE_LANGUAGE  (opcional)   por defecto 'es'
  *
  * Nunca corre en CI: con CI=true y --apply aborta.
@@ -18,12 +18,13 @@ import {
   WHATSAPP_TEMPLATES,
   toGraphTemplatePayload,
 } from '../apps/api/src/verticals/delivery/messaging/whatsapp-templates.catalog';
+import { whatsappApiUrl, whatsappApiVersion } from '../apps/api/src/common/config/whatsapp-api.config';
 
 async function main(): Promise<number> {
   const apply = process.argv.includes('--apply');
   const language = process.env.TEMPLATE_LANGUAGE || 'es';
-  const apiUrl = (process.env.WHATSAPP_API_URL || 'https://graph.facebook.com').replace(/\/$/, '');
-  const apiVersion = process.env.WHATSAPP_API_VERSION || 'v18.0';
+  const apiUrl = whatsappApiUrl();
+  const apiVersion = whatsappApiVersion();
   const wabaId = process.env.WABA_ID || '{WABA_ID}';
   const payloads = WHATSAPP_TEMPLATES.map((t) => toGraphTemplatePayload(t, language));
 

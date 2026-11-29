@@ -279,7 +279,7 @@ describe('WhatsAppOutboundService (PR-03.11)', () => {
       const ok = await live.sendInteractiveMessageWithCredentials('+573001234567', msg, creds);
       expect(ok).toEqual({ success: true, messageId: 'wamid.I1' });
       const [url, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
-      expect(url).toBe('https://graph.test/v18.0/987/messages');
+      expect(url).toBe('https://graph.test/v27.0/987/messages');
       expect(JSON.parse(String(init.body)).interactive.type).toBe('button');
 
       const bad = await live.sendInteractiveMessageWithCredentials('+573001234567', msg, creds);

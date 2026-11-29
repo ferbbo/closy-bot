@@ -1,4 +1,5 @@
 import * as Joi from 'joi';
+import { DEFAULT_WHATSAPP_API_VERSION } from './whatsapp-api.config';
 
 export const envValidationSchema = Joi.object({
   NODE_ENV: Joi.string().valid('development', 'production', 'test').default('development'),
@@ -12,7 +13,9 @@ export const envValidationSchema = Joi.object({
   // WhatsApp Cloud API configuration
   WHATSAPP_ACCESS_TOKEN: Joi.string().optional(),
   WHATSAPP_PHONE_NUMBER_ID: Joi.string().optional(),
-  WHATSAPP_API_VERSION: Joi.string().default('v18.0'),
+  WHATSAPP_API_VERSION: Joi.string()
+    .pattern(/^v\d+\.\d+$/)
+    .default(DEFAULT_WHATSAPP_API_VERSION),
   WHATSAPP_API_URL: Joi.string().default('https://graph.facebook.com'),
   WHATSAPP_WEBHOOK_VERIFY_TOKEN: Joi.string().optional().default('your-verify-token'),
   WHATSAPP_APP_SECRET: Joi.string().optional(),

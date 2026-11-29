@@ -2,6 +2,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../../persistence/prisma/prisma.service';
 import type { FetchedMedia, MediaFetcher, MediaResult } from '../contracts';
+import { DEFAULT_WHATSAPP_API_VERSION } from '../../../common/config/whatsapp-api.config';
 
 const DOWNLOAD_TIMEOUT_MS = 10_000; // RN-24
 
@@ -32,7 +33,10 @@ export class GraphMediaFetcher implements MediaFetcher {
   ): Promise<MediaResult<FetchedMedia>> {
     const accessToken = await this.resolveAccessToken(merchantId, channelId);
     const apiUrl = this.configService.get<string>('WHATSAPP_API_URL', 'https://graph.facebook.com');
-    const apiVersion = this.configService.get<string>('WHATSAPP_API_VERSION', 'v18.0');
+    const apiVersion = this.configService.get<string>(
+      'WHATSAPP_API_VERSION',
+      DEFAULT_WHATSAPP_API_VERSION,
+    );
 
     if (!accessToken) {
       this.logger.warn(
