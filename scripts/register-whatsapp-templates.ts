@@ -5,9 +5,10 @@
  *   tsx scripts/register-whatsapp-templates.ts            # --dry-run (por defecto): imprime los payloads
  *   tsx scripts/register-whatsapp-templates.ts --apply    # registra vía Graph API
  *
- * --apply exige variables de entorno:
- *   WABA_ID                         WhatsApp Business Account ID
- *   WHATSAPP_ACCESS_TOKEN           token del canal (system user) con whatsapp_business_management
+ * --apply necesita el WABA y el token del canal, de una de estas dos formas:
+ *   a) MERCHANT_ID + DATABASE_URL + CHANNEL_CREDENTIALS_KEY (recomendado): lee el canal WhatsApp
+ *      activo del comercio y descifra el token en memoria (B5). El token nunca pasa por la terminal.
+ *   b) WABA_ID + WHATSAPP_ACCESS_TOKEN explícitos (token con whatsapp_business_management).
  *   WHATSAPP_API_URL   (opcional)   por defecto https://graph.facebook.com (el Meta Sandbox lo sobreescribe)
  *   WHATSAPP_API_VERSION (opcional) por defecto DEFAULT_WHATSAPP_API_VERSION (v27.0)
  *   TEMPLATE_LANGUAGE  (opcional)   por defecto 'es'
@@ -18,14 +19,42 @@ import {
   WHATSAPP_TEMPLATES,
   toGraphTemplatePayload,
 } from '../apps/api/src/verticals/delivery/messaging/whatsapp-templates.catalog';
-import { whatsappApiUrl, whatsappApiVersion } from '../apps/api/src/common/config/whatsapp-api.config';
+import {
+  whatsappApiUrl,
+  whatsappApiVersion,
+} from '../apps/api/src/common/config/whatsapp-api.config';
+
+/** Opción (a): WABA y token del canal activo del comercio, descifrado con CHANNEL_CREDENTIALS_KEY. */
+async function loadFromMerchant(
+  merchantId: string,
+): Promise<{ wabaId: string | null; token: string | null }> {
+  const { PrismaClient } = await import('@prisma/client');
+  const { CredentialsCipher } = await import('../apps/api/src/common/crypto/credentials-cipher');
+  const prisma = new PrismaClient();
+  try {
+    const ch = await prisma.channel.findFirst({
+      where: { merchantId, type: 'WHATSAPP', isActive: true },
+      select: { wabaId: true, credentials: true },
+    });
+    if (!ch) return { wabaId: null, token: null };
+    const creds = CredentialsCipher.fromEnv(process.env).decryptSecrets(
+      (ch.credentials ?? {}) as Record<string, unknown>,
+    );
+    const wabaId = ch.wabaId ?? (typeof creds.wabaId === 'string' ? creds.wabaId : null);
+    return { wabaId, token: typeof creds.accessToken === 'string' ? creds.accessToken : null };
+  } finally {
+    await prisma.$disconnect();
+  }
+}
 
 async function main(): Promise<number> {
   const apply = process.argv.includes('--apply');
   const language = process.env.TEMPLATE_LANGUAGE || 'es';
   const apiUrl = whatsappApiUrl();
   const apiVersion = whatsappApiVersion();
-  const wabaId = process.env.WABA_ID || '{WABA_ID}';
+  const merchantId = process.env.MERCHANT_ID;
+  const fromMerchant = merchantId ? await loadFromMerchant(merchantId) : null;
+  const wabaId = process.env.WABA_ID || fromMerchant?.wabaId || '{WABA_ID}';
   const payloads = WHATSAPP_TEMPLATES.map((t) => toGraphTemplatePayload(t, language));
 
   if (!apply) {
@@ -40,9 +69,11 @@ async function main(): Promise<number> {
     console.error('register-whatsapp-templates --apply no corre en CI.');
     return 1;
   }
-  const token = process.env.WHATSAPP_ACCESS_TOKEN;
-  if (!process.env.WABA_ID || !token) {
-    console.error('--apply requiere WABA_ID y WHATSAPP_ACCESS_TOKEN en el entorno.');
+  const token = process.env.WHATSAPP_ACCESS_TOKEN || fromMerchant?.token;
+  if (wabaId === '{WABA_ID}' || !token) {
+    console.error(
+      '--apply requiere MERCHANT_ID (+ DATABASE_URL y CHANNEL_CREDENTIALS_KEY) o WABA_ID y WHATSAPP_ACCESS_TOKEN.',
+    );
     return 1;
   }
 
