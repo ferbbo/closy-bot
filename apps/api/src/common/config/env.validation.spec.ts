@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { envValidationSchema } from './env.validation';
 
 describe('Environment Validation', () => {
@@ -80,5 +81,38 @@ describe('Environment Validation', () => {
     });
     expect(error).toBeDefined();
     expect(error?.message).toContain('DASHBOARD_URL');
+  });
+});
+
+describe('env.validation · CHANNEL_CREDENTIALS_KEY (B5)', () => {
+  const base = { DATABASE_URL: 'postgresql://x', DASHBOARD_URL: 'http://d' };
+  const validate = (env: Record<string, string>) =>
+    envValidationSchema.validate({ ...base, ...env }, { allowUnknown: true });
+
+  it('es obligatoria en producción', () => {
+    expect(validate({ NODE_ENV: 'production' }).error?.message).toContain(
+      'CHANNEL_CREDENTIALS_KEY',
+    );
+    expect(
+      validate({
+        NODE_ENV: 'production',
+        CHANNEL_CREDENTIALS_KEY: randomBytes(32).toString('base64'),
+      }).error,
+    ).toBeUndefined();
+  });
+
+  it('es opcional (y puede ir vacía) fuera de producción', () => {
+    expect(validate({ NODE_ENV: 'test' }).error).toBeUndefined();
+    expect(
+      validate({ NODE_ENV: 'development', CHANNEL_CREDENTIALS_KEY: '' }).error,
+    ).toBeUndefined();
+  });
+
+  it('rechaza claves que no son de 32 bytes', () => {
+    expect(validate({ CHANNEL_CREDENTIALS_KEY: 'dummy-test-value' }).error).toBeDefined();
+    expect(validate({ CHANNEL_CREDENTIALS_KEY_PREVIOUS: 'abc' }).error).toBeDefined();
+    expect(
+      validate({ CHANNEL_CREDENTIALS_KEY: randomBytes(32).toString('hex') }).error,
+    ).toBeUndefined();
   });
 });
