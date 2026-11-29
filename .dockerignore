@@ -1,6 +1,12 @@
-node_modules
+**/node_modules
 .git
-.next
-dist
-coverage
-.env
+**/.next
+**/dist
+**/coverage
+**/*.tsbuildinfo
+
+# Secretos: ningún .env entra a una imagen (la API carga .env y ../../.env si existen)
+**/.env
+**/.env.*
+!**/.env.example
+cookies.txt

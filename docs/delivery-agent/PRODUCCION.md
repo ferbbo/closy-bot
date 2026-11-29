@@ -19,7 +19,7 @@
 | Imágenes de productos | **Cloudflare R2** |
 | Login del dashboard | **Google** y **Microsoft** (OIDC) |
 | Activación de la vertical | `FEATURES_MODE=full` + `DELIVERY_ENABLED=true`. Solo afecta a comercios con `industry = restaurante` |
-| Antes del primer cliente | Resolver los **bloqueantes P0 de la §2** (B1 pendiente; B2 y B3 resueltos en #160) |
+| Antes del primer cliente | Resolver los **bloqueantes P0 de la §2** (B1, B2 y B3 resueltos: #160 y el PR del Dockerfile) |
 
 Orden de ejecución: §2 bloqueantes → §3 proveedores → §4 variables → §5 paso a paso → §6 configuración mínima → §8 operación. El escalado (§7) se aplica cuando se cruzan los umbrales.
 
@@ -75,7 +75,7 @@ Encontrados al revisar el código para este documento. Los **P0** impiden atende
 
 | # | Prioridad | Problema (verificado en el código) | Impacto | Acción |
 |---|---|---|---|---|
-| B1 | **P0** | `apps/api/Dockerfile` termina en `CMD ["pnpm","dev"]` (modo desarrollo, `nest start --watch`), con `EXPOSE 4000` mientras la app escucha en `PORT=3000`. El del dashboard corre `dev:dashboard`. | Producción en modo watch, sin build, más memoria y arranques lentos; puerto mal declarado | Dockerfile de producción: `pnpm install --frozen-lockfile` → `pnpm db:generate` → `pnpm --filter @closy-bot/api build` → imagen final con `node dist/main`, `ENV NODE_ENV=production`, `EXPOSE 3000`. Dashboard: desplegar en Vercel (no usa Dockerfile) |
+| B1 | **P0 · resuelto** | `apps/api/Dockerfile` terminaba en `CMD ["pnpm","dev"]` (modo desarrollo, `nest start --watch`), con `EXPOSE 4000` mientras la app escucha en `PORT=3000`. El del dashboard corre `dev:dashboard`. | Producción en modo watch, sin build, más memoria y arranques lentos; puerto mal declarado. Además, `.dockerignore` solo excluía el `.env` de la raíz y la API carga `.env` y `../../.env`: un `apps/api/.env` podía quedar dentro de la imagen | **Resuelto:** Dockerfile multi-etapa (`pnpm install --frozen-lockfile` → `pnpm db:generate` → `nest build` → runtime con `node dist/main`, `NODE_ENV=production`, `EXPOSE 3000`, usuario `node`, `HEALTHCHECK` en `/health`); `.dockerignore` excluye todo `.env*` salvo `.env.example`. El del dashboard pasa a `next build` + `next start` (alternativa a Vercel) |
 | B2 | **P0 · resuelto en #160** | `merchant.whatsappNumber` guardaba el **email** del dueño en los comercios creados por login Google/Microsoft (`auth.service.ts`: `whatsappNumber: email // TODO`). Ese mismo campo se usa para: enviar la comanda (`whatsapp-kitchen.sink.ts`), enviar `alerta_operacion` (`business-messenger.service.ts`) y reconocer al encargado (`conversation.orchestrator.ts`). No hay endpoint para cambiarlo (`UpdateMerchantDto` solo acepta `name` e `industry`). | Ningún restaurante real recibía comandas ni alertas, y sus comandos (`preparando`, `agotado`…) se trataban como mensajes de cliente. También afectaba los avisos legacy al comercio (handoff, pagos, tickets) | **Resuelto:** columna `merchants.email` (aditiva), el login ya no escribe en `whatsappNumber`, migración automática en el siguiente login y `PATCH /merchants/me { whatsappNumber }` (ver `ALTA-CLIENTE.md` paso 3) |
 | B3 | **P0 · resuelto en #160** | El reconocimiento del encargado comparaba exacto `input.from === merchant.whatsappNumber`. Meta envía `from` sin "+" (ej. `573001234567`). | Si el número se guardaba con "+", el encargado no se reconocía | **Resuelto:** `isSamePhone` compara solo dígitos en el orquestador, el desvío de ráfagas y el reenvío de mensajes; `PATCH /merchants/me` guarda solo dígitos |
 | B4 | **P1** | `WHATSAPP_API_VERSION=v18.0` (default en código y `.env.example`). | Meta retira versiones de Graph API con el tiempo **(verificar la versión vigente y el calendario de retiro en developers.facebook.com)** | Subir a la versión vigente y correr la suite e2e + prueba de humo con Closy-bot-qa |
@@ -84,10 +84,11 @@ Encontrados al revisar el código para este documento. Los **P0** impiden atende
 | B7 | P2 | La API key del comercio (para `POST /api/catalog/import-file`) no se expone en ningún endpoint. | El operador tiene que leerla de la BD | Endpoint autenticado para verla/rotarla desde el dashboard |
 | B8 | P2 | El comentario de `.env.example` dice "use dev/full ONLY in non-production", pero la vertical **requiere** `FEATURES_MODE=full` (o `dev`). | Confusión al configurar | Usar `FEATURES_MODE=full` con todos los flags B2 en `false` salvo `DELIVERY_ENABLED=true`. Actualizar el comentario |
 | B9 | P2 | Los schedulers corren en cada instancia. Con 2+ máquinas, los jobs diarios (limpieza, retención, resúmenes) se ejecutan una vez por máquina. El outbox y el barrido de ráfagas son seguros (reclamo atómico). | Trabajo duplicado; los resúmenes duplicados gastan tokens de Groq | Al escalar a 2+ máquinas: variable para encender los schedulers en una sola instancia (cambio pequeño) o grupo de procesos `worker` en Fly (§7) |
-
 | B10 | P2 | No hay endpoints de administración: la configuración del comercio (`PATCH /merchants/me/config`, `/merchants/me/playbook`, `POST /onboarding/activate`) solo acepta la cookie de sesión **del propio comercio**, y la vertical no tiene pantallas en el dashboard. | En el alta, el operador debe usar la cookie de la sesión del restaurante (ver `ALTA-CLIENTE.md`); no escala más allá de pocos clientes | Endpoints de operador con rol propio (actuar sobre un `merchantId`) o pantallas de configuración de domicilios en el dashboard |
 
-Dueño sugerido: B1 antes del piloto; B4–B6 antes del segundo cliente; B7–B10 en la fase de crecimiento.
+| B11 | P1 | Si falta `PAYMENT_WEBHOOK_SECRET`, el webhook de pagos legacy **acepta payloads sin firma** (solo avisa en el log). | Cualquiera podría enviar confirmaciones de pago falsas al flujo de link de pago del bot genérico | Definir siempre un secreto aleatorio en producción, aunque la vertical no use ese flujo (§4) |
+
+Dueño sugerido: B4–B6 y B11 antes del segundo cliente; B7–B10 en la fase de crecimiento.
 
 ---
 
@@ -218,7 +219,7 @@ Todas están declaradas en `apps/api/src/common/config/env.validation.ts`. 🔒 
 | `MULTI_CHANNEL_ENABLED`, `INSTAGRAM_ENABLED`, `PLAYBOOK_EDITOR_ENABLED`, `INDUSTRIES_ENABLED` | `false` | |
 | `DELIVERY_LLM_MODEL` / `DELIVERY_STT_MODEL` / `DELIVERY_VISION_MODEL` | los de §3.2 | verificar disponibilidad |
 | `DELIVERY_DEBOUNCE_MS` | `4000` | 0 desactiva el agrupado |
-| 🔒 `GROQ_API_KEY` | key de producción | |
+| 🔒 `GROQ_API_KEY` | key de producción | **obligatoria para arrancar** (`GroqLlmProvider`) |
 | `LLM_ENABLED` y flags `LLM_*` | según el bot legacy | no afectan a la vertical |
 | `WHATSAPP_API_URL` | `https://graph.facebook.com` | |
 | `WHATSAPP_API_VERSION` | versión vigente (B4) | |
@@ -226,14 +227,15 @@ Todas están declaradas en `apps/api/src/common/config/env.validation.ts`. 🔒 
 | 🔒 `WHATSAPP_WEBHOOK_VERIFY_TOKEN` | aleatorio largo | igual al configurado en Meta |
 | 🔒 `WHATSAPP_APP_SECRET` | App Secret de Meta | sin él, la firma del webhook **no se valida** (el guard solo avisa) |
 | `WHATSAPP_SANDBOX` | `false` | nunca `true` en producción |
-| `META_APP_ID` | ID de la app | |
-| 🔒 `META_APP_SECRET` | App Secret (mismo que arriba) | |
-| `META_CONFIG_ID` | ID de configuración de Embedded Signup | |
+| `META_APP_ID` | ID de la app | **obligatoria para arrancar** (módulo de onboarding) |
+| 🔒 `META_APP_SECRET` | App Secret (mismo que arriba) | **obligatoria para arrancar** |
+| `META_CONFIG_ID` | ID de configuración de Embedded Signup | **obligatoria para arrancar** |
 | `META_REDIRECT_URI` | `https://api.<dominio>/onboarding/whatsapp/callback` | |
-| 🔒 `GOOGLE_CLIENT_ID` / 🔒 `GOOGLE_CLIENT_SECRET` | §3.6 | |
-| 🔒 `MICROSOFT_CLIENT_ID` / 🔒 `MICROSOFT_CLIENT_SECRET` | §3.6 | |
+| 🔒 `GOOGLE_CLIENT_ID` / 🔒 `GOOGLE_CLIENT_SECRET` | §3.6 | **obligatorias para arrancar** (`getOrThrow`) |
+| 🔒 `MICROSOFT_CLIENT_ID` / 🔒 `MICROSOFT_CLIENT_SECRET` | §3.6 | **obligatorias para arrancar** (`getOrThrow`) |
 | `AUTH_REDIRECT_URL` | `https://api.<dominio>` | |
 | `AUTH_COOKIE_DOMAIN` | `.<dominio>` | |
+| 🔒 `PAYMENT_WEBHOOK_SECRET` | aleatorio largo | definirlo siempre: sin él el webhook de pagos acepta payloads sin firma (B11) |
 | `AUTH_SESSION_TTL_HOURS` | `24` | |
 | `OUTBOX_DISPATCHER_ENABLED` | `true` | |
 | `OUTBOX_BATCH_SIZE` / `OUTBOX_MAX_ATTEMPTS` | `10` / `5` | subir el batch al escalar (§7) |
@@ -241,7 +243,7 @@ Todas están declaradas en `apps/api/src/common/config/env.validation.ts`. 🔒 
 | `MESSAGE_HISTORY_DAYS` | `30` | retención (PII mínima) |
 | 🔒 `R2_*` | §3.7 | opcional |
 
-Checklist: el arranque falla si falta `DATABASE_URL` o `DASHBOARD_URL` (Joi). Revisar `fly logs` tras cada cambio de secretos (Fly reinicia la máquina).
+Checklist: el arranque falla si falta `DATABASE_URL` o `DASHBOARD_URL` (Joi), o cualquiera de las marcadas **obligatoria para arrancar** (las exige el código aunque Joi las declare opcionales; verificado arrancando la imagen sin `.env`). Los avisos "WhatsApp credentials not configured" son esperados: en multi-cliente los tokens viven en `channels`. Revisar `fly logs` tras cada cambio de secretos (Fly reinicia la máquina).
 
 ---
 
@@ -254,7 +256,7 @@ Checklist: el arranque falla si falta `DATABASE_URL` o `DASHBOARD_URL` (Joi). Re
 
 ### Fase 1 — Código listo para producción
 1. Mergear #137 a `dev` (revisión humana; revisar D-041 y D-016) y luego a `main` según el flujo del repo.
-2. Resolver **B1** (§2) en un PR propio. B2 y B3 ya están resueltos (#160).
+2. B1, B2 y B3 ya están resueltos (#160 y el PR del Dockerfile). Definir `PAYMENT_WEBHOOK_SECRET` (B11).
 3. Subir `WHATSAPP_API_VERSION` (B4) y correr la suite completa.
 4. CI recomendado (no existe en el repo): GitHub Actions con `tsc --noEmit`, `pnpm lint`, unit, e2e contra Postgres de servicio y `FEATURES_MODE=mvp` e2e; deploy a Fly solo desde `main`.
 
@@ -352,7 +354,7 @@ Disponibilidad: con una máquina, un reinicio o deploy deja la API caída unos s
 ### 7.3 Etapas
 | Etapa | Restaurantes | Infraestructura | Cambios de código |
 |---|---|---|---|
-| **Piloto** | 1–10 | §6 | B1 |
+| **Piloto** | 1–10 | §6 | — (B1–B3 resueltos) |
 | **Crecimiento** | 10–50 | 2 máquinas `shared-cpu-2x` / 2 GB (alta disponibilidad, deploys sin corte); Supabase con compute mediano y PITR; Groq con límites ampliados; `OUTBOX_BATCH_SIZE=25` | B4–B6, **B9** (schedulers en una sola instancia o grupo `worker`), endpoint de API key (B7), CI con deploy |
 | **Escala** | 50–300 | Separar procesos en Fly: grupo `web` (webhook + REST, 2–4 máquinas `performance-1x`) y grupo `worker` (schedulers + outbox, 1–2 máquinas). Supabase compute grande; réplica de lectura para reportes si hace falta | ACK asíncrono del webhook (guardar el mensaje y procesarlo en el worker vía tabla de entrada con `SKIP LOCKED`, mismo patrón que el outbox); límite de concurrencia/cola por comercio hacia Groq; cifrado de credenciales con KMS; métricas por comercio |
 | **Más de 300** | — | Evaluar sharding por grupo de comercios o BD por tenant grande (ya previsto en `deployment-strategy.md`) | Según medición |
@@ -432,7 +434,7 @@ active ──(baja)──► paused + canal desactivado + WABA desvinculado + re
 
 ## 10. Checklist de salida a producción
 
-- [ ] B1 Dockerfile de producción (B2 y B3 resueltos en #160)
+- [ ] Imagen construida con `apps/api/Dockerfile` (`docker build -f apps/api/Dockerfile .`) y `PAYMENT_WEBHOOK_SECRET` definido
 - [ ] Versión de Graph API actualizada (B4)
 - [ ] Verificación del negocio de Closy + App Review / Tech Provider aprobados; app en modo Live
 - [ ] Supabase Pro en la región elegida; backups activos
