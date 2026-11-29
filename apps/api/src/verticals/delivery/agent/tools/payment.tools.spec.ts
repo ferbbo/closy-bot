@@ -2,6 +2,7 @@ import { Decimal } from '@prisma/client/runtime/library';
 import type { PrismaService } from '../../../../persistence/prisma/prisma.service';
 import type { CartRepository } from '../../../../persistence/repositories/cart.repository';
 import { buildRestauranteDefaults } from '../../config/restaurante.defaults';
+import { CheckoutDraftStore } from '../../checkout/checkout-draft.store';
 import { CartPresenter } from '../../presenters/cart.presenter';
 import type { CheckoutDraft, DeliveryTurnContext } from '../../contracts';
 import { parseCashAmount, PaymentTools } from './payment.tools';
@@ -115,6 +116,7 @@ describe('PaymentTools.fijar_pago (S3.2-T2)', () => {
       prisma as unknown as PrismaService,
       cartRepository as unknown as CartRepository,
       new CartPresenter(),
+      new CheckoutDraftStore(prisma as unknown as PrismaService),
     );
   });
 
