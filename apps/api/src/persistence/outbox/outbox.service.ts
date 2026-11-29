@@ -104,8 +104,8 @@ export class OutboxService {
       `Enqueueing WhatsApp text: to=${maskedPhone}, length=${text.length} chars, dedupeKey=${finalDedupeKey}`,
     );
 
-    // DEBUG level may include truncated text for development
-    this.logger.debug(`Message content preview: "${text.substring(0, 50)}..."`);
+    // PII: nunca se loguea el texto, solo su longitud
+    this.logger.debug(`Message content length: ${text.length}`);
 
     // PR-03.11: Build create input with optional channelRef relation (AC-12)
     const createInput: {
