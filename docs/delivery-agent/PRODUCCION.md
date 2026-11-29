@@ -19,7 +19,7 @@
 | Imágenes de productos | **Cloudflare R2** |
 | Login del dashboard | **Google** y **Microsoft** (OIDC) |
 | Activación de la vertical | `FEATURES_MODE=full` + `DELIVERY_ENABLED=true`. Solo afecta a comercios con `industry = restaurante` |
-| Antes del primer cliente | Resolver los **bloqueantes P0 de la §2** (B1, B2 y B3 resueltos: #160 y el PR del Dockerfile) |
+| Antes del primer cliente | Resolver los **bloqueantes P0 de la §2** (B1, B2 y B3 resueltos: #160 y #161) |
 
 Orden de ejecución: §2 bloqueantes → §3 proveedores → §4 variables → §5 paso a paso → §6 configuración mínima → §8 operación. El escalado (§7) se aplica cuando se cruzan los umbrales.
 
@@ -256,7 +256,7 @@ Checklist: el arranque falla si falta `DATABASE_URL` o `DASHBOARD_URL` (Joi), o 
 
 ### Fase 1 — Código listo para producción
 1. Mergear #137 a `dev` (revisión humana; revisar D-041 y D-016) y luego a `main` según el flujo del repo.
-2. B1, B2 y B3 ya están resueltos (#160 y el PR del Dockerfile). Definir `PAYMENT_WEBHOOK_SECRET` (B11).
+2. B1, B2 y B3 ya están resueltos (#160 y #161). Definir `PAYMENT_WEBHOOK_SECRET` (B11).
 3. Subir `WHATSAPP_API_VERSION` (B4) y correr la suite completa.
 4. CI recomendado (no existe en el repo): GitHub Actions con `tsc --noEmit`, `pnpm lint`, unit, e2e contra Postgres de servicio y `FEATURES_MODE=mvp` e2e; deploy a Fly solo desde `main`.
 
