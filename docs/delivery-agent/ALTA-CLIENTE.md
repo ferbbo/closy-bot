@@ -106,7 +106,7 @@ Con el restaurante presente (necesita su Facebook y recibir un código en el nú
    3. Elige o crea su **cuenta de WhatsApp Business (WABA)**.
    4. Registra el **número** y el **nombre visible**, y verifica con el código SMS/llamada.
    5. Acepta los permisos para Closy.
-3. Al volver, el backend (`meta-oauth.service.ts`) crea el canal en `channels` con el token, `phoneNumberId` y `wabaId`, y suscribe el WABA al webhook.
+3. Al volver, el backend (`meta-oauth.service.ts`) crea el canal en `channels` con el token (**cifrado** con `CHANNEL_CREDENTIALS_KEY`, B5), `phoneNumberId` y `wabaId`, y suscribe el WABA al webhook. No hay nada que configurar por cliente para el cifrado ni para la versión de Graph API (B4).
 4. Verificar:
    ```bash
    curl "$API/channels" -H "Cookie: session_id=$SID"
@@ -122,19 +122,18 @@ Errores comunes: ver `docs/setup/meta-embedded-signup.md` §8 (state mismatch 40
 
 Las notificaciones iniciadas por el negocio (confirmación, estados, pago, comanda, alertas) **solo** salen como plantillas aprobadas (RN-15, RN-31). Se registran por WABA.
 
-1. En la terminal del operador, cargar el WABA y el token del canal **sin imprimirlos**:
+1. En la terminal del operador, con acceso de solo lectura a la BD y la clave de cifrado (B5). El script lee el WABA y el token del canal activo del comercio y los **descifra en memoria**: el token nunca pasa por la terminal (en la BD está cifrado, `enc:v1:…`, así que un `SELECT` ya no sirve).
    ```bash
-   export WABA_ID=$(psql "$DIRECT_DB_URL" -Atc \
-     "SELECT waba_id FROM channels WHERE merchant_id='<merchant_id>' AND type='WHATSAPP' AND is_active LIMIT 1")
-   export WHATSAPP_ACCESS_TOKEN=$(psql "$DIRECT_DB_URL" -Atc \
-     "SELECT credentials->>'accessToken' FROM channels WHERE merchant_id='<merchant_id>' AND type='WHATSAPP' AND is_active LIMIT 1")
-   export WHATSAPP_API_VERSION=<versión vigente>
+   export DATABASE_URL="$DIRECT_DB_URL"
+   export CHANNEL_CREDENTIALS_KEY=<desde el gestor de contraseñas>   # la misma de Fly
+   export MERCHANT_ID=<merchant_id>
+   # WHATSAPP_API_VERSION es opcional: el default del código es v27.0 (B4)
    ```
 2. Revisar los payloads y luego registrar:
    ```bash
-   pnpm tsx scripts/register-whatsapp-templates.ts            # dry-run: imprime las 10
+   pnpm tsx scripts/register-whatsapp-templates.ts            # dry-run: imprime las 10 y el WABA
    pnpm tsx scripts/register-whatsapp-templates.ts --apply    # registra en Meta
-   unset WHATSAPP_ACCESS_TOKEN
+   unset CHANNEL_CREDENTIALS_KEY
    ```
 3. Esperar la aprobación (WhatsApp Manager → Plantillas). Los webhooks `message_template_status_update` actualizan `whatsapp_template_states`:
    ```sql
