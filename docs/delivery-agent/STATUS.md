@@ -5,7 +5,7 @@
 
 ## Lock
 ```
-LOCK: run-20261129-0409 since 2026-11-29T04:09:00-05:00
+LOCK: free
 ```
 Formato cuando está tomado: `LOCK: run-<YYYYMMDD-HHmm> since <ISO-8601 -05:00>`.
 Si existe un lock con menos de 110 minutos de antigüedad, la corrida nueva **no trabaja**: reporta "corrida anterior activa" y termina.
@@ -90,7 +90,8 @@ Las corridas programadas siguen usando **solo el Meta Sandbox (S1.5)**: no tiene
 ## Bloqueos para el humano
 - **Release listo: revisar y mergear el PR #137 (`feat/delivery-agent → dev`)**, que ya está en *ready for review*. El agente no lo mergea (Tier 3). Tiene el checklist §7 completo (AC → test), las decisiones Tier 2 y la deuda.
 - Resuelto: el owner mergeó #154–#159 en orden el 28-nov (antes de run-20261128-0809). El bloqueo de `merge_pull_request` (D-052) ya no frena nada.
-- Hallazgo legacy: Meta envía `from` sin "+", y el orquestador compara exacto contra `merchant.whatsappNumber`. El seed demo guarda "+57…", así que el encargado no se reconoce (el e2e lo normaliza). Conviene normalizar en settings u onboarding.
+- Resuelto por #160 (D-060): el hallazgo legacy de `from` sin "+" frente a `merchant.whatsappNumber` quedó cubierto por la comparación de teléfonos solo por dígitos.
+- Ventana cerrada tras run-20261129-0409: **desactivar la tarea programada "Closy bot"** (el agente no la modifica, Tier 3). Pendiente humano: merge de #161 (correr `docker build` antes) y de #137.
 
 Revisar en el PR final (⚠️ Tier 2/criterio):
 - D-041: criterio de "pedido facturable" usado por `reporte` (§0.2 no tiene campo de confirmación explícita; se usa `createdAt` y cancelación < 24 h).
@@ -117,3 +118,4 @@ Revisar en el PR final (⚠️ Tier 2/criterio):
 | run-20261128-2208 | 2026-11-28 22:08 | 2026-11-28 22:12 | ninguno (solo chequeo de estado) | ⏸️ 21/21 MERGED y sin slices pendientes. Rama @ 2bb34ca al entrar: desde 8211d08 (verificado en run-2009) solo cambiaron STATUS, `dev` sigue en dcd6783 y el PR #137 sigue abierto y *ready for review*, sin reviews ni comentarios → no se re-corrieron tsc/unit/e2e. #161 (Dockerfiles, B1) sigue abierto. Lock libre al entrar y al salir | Revisión humana y merge de #161 y #137. La corrida de las 04:00 del 29-nov es la última de la ventana |
 | run-20261129-0008 | 2026-11-29 00:08 | 2026-11-29 00:09 | ninguno (solo chequeo de estado) | ⏸️ 21/21 MERGED y sin slices pendientes. Rama @ e332fb1 al entrar: desde 8211d08 (verificado en run-2009) solo cambió STATUS, `dev` sigue en dcd6783 y el PR #137 sigue abierto y *ready for review*, sin reviews ni comentarios → no se re-corrieron tsc/unit/e2e. #161 (Dockerfiles, B1) sigue abierto. Lock libre al entrar y al salir | Revisión humana y merge de #161 y #137. La corrida de las 04:00 del 29-nov es la última de la ventana (release: refrescar #137) |
 | run-20261129-0208 | 2026-11-29 02:08 | 2026-11-29 02:11 | ninguno (solo chequeo de estado) | ⏸️ 21/21 MERGED y sin slices pendientes. Rama @ 5c8db37 al entrar: desde 8211d08 (verificado en run-2009) solo cambió STATUS, `dev` sigue en dcd6783 y el PR #137 sigue abierto y *ready for review*, sin reviews ni comentarios → no se re-corrieron tsc/unit/e2e. #161 (Dockerfiles, B1) sigue abierto. Lock libre al entrar y al salir | Revisión humana y merge de #161 y #137. La corrida de las 04:00 del 29-nov es la última de la ventana (release: refrescar #137) |
+| run-20261129-0409 | 2026-11-29 04:09 | 2026-11-29 04:20 | S5.5-T4 (release final de la ventana) | ✅ 21/21 MERGED. Rama @ c6fc42f (código idéntico a 8211d08; `dev` sigue en dcd6783). Re-verificación final: tsc 0 errores · unit 1744/1749 (mismos 5 fallos de la baseline) · e2e 228/352 con la misma lista de 121 fallos legacy, diff vacío en `FEATURES_MODE=mvp`; las 11 suites `delivery-*` + `meta-sandbox` pasan. PR #137 refrescado (verificación final, D-060 en Tier 2, deuda al día), sigue *ready for review* sin reviews; no se mergea. #161 sigue abierto. Lock libre al salir | Fin de la ventana: desactivar la tarea programada. Revisión humana y merge de #161 y #137 |
