@@ -5,7 +5,7 @@
 
 ## Lock
 ```
-LOCK: free
+LOCK: run-20261129-0208 since 2026-11-29T02:08:34-05:00
 ```
 Formato cuando está tomado: `LOCK: run-<YYYYMMDD-HHmm> since <ISO-8601 -05:00>`.
 Si existe un lock con menos de 110 minutos de antigüedad, la corrida nueva **no trabaja**: reporta "corrida anterior activa" y termina.
