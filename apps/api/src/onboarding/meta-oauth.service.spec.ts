@@ -30,6 +30,7 @@ describe('AC-14, AC-15: MetaOAuthService', () => {
     fetchWabaInfo: jest.fn(),
     subscribeWebhook: jest.fn(),
     getEmbeddedSignupConfig: jest.fn(),
+    registerPhoneNumber: jest.fn(),
   };
 
   // Default: MVP mode (all B2 flags = false)
@@ -101,12 +102,20 @@ describe('AC-14, AC-15: MetaOAuthService', () => {
     });
 
     it('uses the session-info phone_number_id (not phone_numbers[0]) and the given WABA', async () => {
+      mockMetaProvider.registerPhoneNumber.mockResolvedValue({ success: true });
       mockPrismaService.channel.findUnique
         .mockResolvedValueOnce(null) // idempotency lookup
         .mockResolvedValueOnce({
           id: 'ch-1',
+          externalId: 'phone-2',
+          credentials: { accessToken: 'tok' },
+          webhookSubscribed: true,
+        }) // registration
+        .mockResolvedValueOnce({
+          id: 'ch-1',
           displayName: 'Segundo',
           status: 'connected',
+          statusReason: null,
           webhookSubscribed: true,
         });
 
@@ -126,8 +135,30 @@ describe('AC-14, AC-15: MetaOAuthService', () => {
         channelId: 'ch-1',
         displayName: 'Segundo',
         status: 'connected',
+        statusReason: null,
         webhookSubscribed: true,
       });
+      // T2: register con un PIN de 6 dígitos que se guarda en credentials.
+      const pin = mockMetaProvider.registerPhoneNumber.mock.calls[0][2] as string;
+      expect(mockMetaProvider.registerPhoneNumber).toHaveBeenCalledWith('phone-2', 'tok', pin);
+      expect(pin).toMatch(/^\d{6}$/);
+      expect(mockPrismaService.channel.update).toHaveBeenCalledWith({
+        where: { id: 'ch-1' },
+        data: expect.objectContaining({
+          status: 'connected',
+          credentials: expect.objectContaining({ registrationPin: pin, phoneRegistered: true }),
+        }),
+      });
+    });
+
+    it('T2: rejects coexistence (is_on_biz_app) before calling Meta', async () => {
+      await expect(
+        service.completeEmbeddedSignup('merchant-1', { ...input, isOnBizApp: true }),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({ reason: 'coexistence_not_supported' }),
+      });
+      expect(mockMetaProvider.exchangeCodeForToken).not.toHaveBeenCalled();
+      expect(mockMetaProvider.registerPhoneNumber).not.toHaveBeenCalled();
     });
 
     it('rejects a phone_number_id that is not in the WABA', async () => {

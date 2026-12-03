@@ -180,6 +180,7 @@ export interface CompleteWhatsAppSignupResponse {
   channelId: string;
   displayName: string;
   status: 'pending' | 'connected' | 'error';
+  statusReason: string | null;
   webhookSubscribed: boolean;
 }
 
@@ -381,6 +382,10 @@ export const api = {
     apiFetch<CompleteWhatsAppSignupResponse>('/onboarding/whatsapp/complete', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  retryPhoneRegistration: (channelId: string) =>
+    apiFetch<RetryWebhookResponse>(`/onboarding/whatsapp/${channelId}/register-phone`, {
+      method: 'POST',
     }),
 
   // Catalog import (CSV file upload — PR-17)

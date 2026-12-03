@@ -27,7 +27,8 @@ export function StepChannel({ completedSteps, onNext, onBack }: StepChannelProps
     onNext();
   }, [queryClient, onNext]);
 
-  const { status, failure, connect } = useWhatsAppEmbeddedSignup({ onConnected });
+  const { status, failure, connect, retryRegistration, canRetryRegistration } =
+    useWhatsAppEmbeddedSignup({ onConnected });
   const busy = status === 'connecting' || status === 'completing';
 
   return (
@@ -94,6 +95,13 @@ export function StepChannel({ completedSteps, onNext, onBack }: StepChannelProps
           <AlertTitle>No se pudo conectar WhatsApp</AlertTitle>
           <AlertDescription>
             {failure.message} <span className="text-xs text-gray-500">({failure.reason})</span>
+            {canRetryRegistration && (
+              <div className="mt-3">
+                <Button size="sm" variant="outline" onClick={retryRegistration}>
+                  Reintentar registro del número
+                </Button>
+              </div>
+            )}
           </AlertDescription>
         </Alert>
       )}

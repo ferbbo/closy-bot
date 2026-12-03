@@ -6,7 +6,8 @@ import {
   NotFoundException,
   ForbiddenException,
 } from '@nestjs/common';
-import { randomUUID } from 'crypto';
+import { randomInt, randomUUID } from 'crypto';
+import { Prisma } from '@prisma/client';
 import { MetaEmbeddedSignupProvider } from './providers/meta-embedded-signup.provider';
 import { PrismaService } from '../persistence/prisma/prisma.service';
 import { MetaPhoneNumber, MetaWabaInfo, WabaInfoDto } from './dto/waba-info.dto';
@@ -18,6 +19,10 @@ interface ChannelCredentials {
   wabaId?: string;
   appSecret?: string;
   businessId?: string;
+  /** S6.1-T2: PIN de 2 pasos con el que se registró el número (`/register`). */
+  registrationPin?: string;
+  /** S6.1-T2: false si el último `/register` falló (el canal queda en `error`). */
+  phoneRegistered?: boolean;
 }
 
 /** S6.1: datos del session info v5 + código de `FB.login`. */
@@ -33,6 +38,7 @@ export interface OnboardedChannel {
   channelId: string;
   displayName: string;
   status: 'pending' | 'connected' | 'error';
+  statusReason: string | null;
   webhookSubscribed: boolean;
 }
 
@@ -138,6 +144,16 @@ export class MetaOAuthService {
   ): Promise<OnboardedChannel> {
     this.logger.log(`Completing Embedded Signup v5 for merchant: ${merchantId}`);
 
+    // S6.1-T2: coexistencia (número de la WhatsApp Business app) no soportada.
+    if (input.isOnBizApp === true) {
+      throw new BadRequestException({
+        statusCode: 400,
+        reason: 'coexistence_not_supported',
+        message:
+          'El número está en la WhatsApp Business app (coexistencia) y Closy no soporta coexistencia. Usa un número que no esté en la WhatsApp Business app.',
+      });
+    }
+
     const tokenResponse = await this.metaProvider.exchangeCodeForToken(input.code);
     const accessToken = tokenResponse.access_token;
     const wabaInfo = await this.metaProvider.fetchWabaInfo(accessToken, input.wabaId);
@@ -155,14 +171,100 @@ export class MetaOAuthService {
       input.businessId ? { businessId: input.businessId } : {},
     );
 
+    // S6.1-T2: paso 3 del Tech Provider, después de subscribed_apps.
+    await this.attemptPhoneRegistration(channelId);
+
     const channel = await this.prisma.channel.findUnique({ where: { id: channelId } });
     if (!channel) throw new NotFoundException('Channel not found after onboarding');
     return {
       channelId: channel.id,
       displayName: channel.displayName,
       status: channel.status,
+      statusReason: channel.statusReason,
       webhookSubscribed: channel.webhookSubscribed,
     };
+  }
+
+  /**
+   * S6.1-T2: `POST /{PHONE_NUMBER_ID}/register` con un PIN de 6 dígitos (crypto.randomInt).
+   * El PIN se guarda en `credentials.registrationPin` antes de llamar a Meta, así el reintento
+   * y una reconexión usan el mismo. Falla → status `error` + statusReason visible.
+   */
+  private async attemptPhoneRegistration(
+    channelId: string,
+  ): Promise<{ success: boolean; message: string }> {
+    const channel = await this.prisma.channel.findUnique({ where: { id: channelId } });
+    if (!channel) throw new NotFoundException('Channel not found');
+    const credentials = (channel.credentials ?? {}) as ChannelCredentials;
+    if (!credentials.accessToken) {
+      throw new BadRequestException('Channel has no access token');
+    }
+    const pin = credentials.registrationPin ?? randomInt(0, 1_000_000).toString().padStart(6, '0');
+    if (!credentials.registrationPin) {
+      await this.saveCredentials(channelId, { ...credentials, registrationPin: pin });
+    }
+
+    const result = await this.metaProvider.registerPhoneNumber(
+      channel.externalId,
+      credentials.accessToken,
+      pin,
+    );
+
+    if (result.success) {
+      this.logger.log(`Phone number registered for channel: ${channelId}`);
+      await this.prisma.channel.update({
+        where: { id: channelId },
+        data: {
+          credentials: {
+            ...credentials,
+            registrationPin: pin,
+            phoneRegistered: true,
+          } as unknown as Prisma.InputJsonValue,
+          status: 'connected',
+          statusReason: channel.webhookSubscribed
+            ? null
+            : 'Webhook subscription pending: retry subscribe-webhook',
+        },
+      });
+      return { success: true, message: 'Phone number registered' };
+    }
+
+    this.logger.warn(`Phone registration failed for channel ${channelId}: ${result.error}`);
+    await this.prisma.channel.update({
+      where: { id: channelId },
+      data: {
+        credentials: {
+          ...credentials,
+          registrationPin: pin,
+          phoneRegistered: false,
+        } as unknown as Prisma.InputJsonValue,
+        status: 'error',
+        statusReason: `Phone registration failed: ${result.error}`,
+      },
+    });
+    return { success: false, message: result.error || 'Phone registration failed' };
+  }
+
+  private async saveCredentials(channelId: string, credentials: ChannelCredentials) {
+    await this.prisma.channel.update({
+      where: { id: channelId },
+      data: { credentials: credentials as unknown as Prisma.InputJsonValue },
+    });
+  }
+
+  /**
+   * S6.1-T2: reintento manual del registro del número (análogo a subscribe-webhook).
+   */
+  async retryPhoneRegistration(
+    channelId: string,
+    merchantId: string,
+  ): Promise<{ success: boolean; message: string }> {
+    const channel = await this.prisma.channel.findFirst({ where: { id: channelId, merchantId } });
+    if (!channel) {
+      throw new NotFoundException('Channel not found or access denied');
+    }
+    this.logger.log(`Retrying phone registration for channel: ${channelId}`);
+    return this.attemptPhoneRegistration(channelId);
   }
 
   private toWabaData(
@@ -230,11 +332,13 @@ export class MetaOAuthService {
         `Updating existing channel ${existingChannel.id} for merchant ${merchantId} (idempotent)`,
       );
 
-      const updatedChannel = await this.updateChannelCredentials(
-        existingChannel.id,
-        wabaData,
-        extraCredentials,
-      );
+      // S6.1-T2: conservar el PIN de registro (el número ya tiene ese PIN de 2 pasos).
+      const previousPin = (existingChannel.credentials as ChannelCredentials | null)
+        ?.registrationPin;
+      const updatedChannel = await this.updateChannelCredentials(existingChannel.id, wabaData, {
+        ...extraCredentials,
+        ...(previousPin ? { registrationPin: previousPin } : {}),
+      });
 
       // Attempt webhook subscription
       await this.attemptWebhookSubscription(updatedChannel.id, wabaData);
@@ -384,11 +488,13 @@ export class MetaOAuthService {
     );
 
     if (subscriptionResult.success) {
+      // S6.1-T2: si el registro del número falló, el canal sigue en error.
+      const registrationFailed = credentials.phoneRegistered === false;
       await this.prisma.channel.update({
         where: { id: channelId },
         data: {
-          status: 'connected',
-          statusReason: null,
+          status: registrationFailed ? 'error' : 'connected',
+          statusReason: registrationFailed ? channel.statusReason : null,
           webhookSubscribed: true,
           lastWebhookAt: new Date(),
         },

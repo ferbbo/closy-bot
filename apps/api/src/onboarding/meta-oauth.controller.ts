@@ -23,7 +23,10 @@ import { Response } from 'express';
 import { MetaOAuthService } from './meta-oauth.service';
 import { SessionAuthGuard } from '../auth/guards/session-auth.guard';
 import { AuthenticatedRequest } from '../auth/interfaces/authenticated-request.interface';
-import { WebhookSubscriptionResponseDto } from './dto/channel-onboarding.response.dto';
+import {
+  PhoneRegistrationResponseDto,
+  WebhookSubscriptionResponseDto,
+} from './dto/channel-onboarding.response.dto';
 import {
   CompleteEmbeddedSignupRequestDto,
   CompleteEmbeddedSignupResponseDto,
@@ -309,5 +312,20 @@ export class MetaOAuthController {
 
     const result = await this.oauthService.retryWebhookSubscription(channelId, merchantId);
     return result;
+  }
+
+  /**
+   * S6.1-T2: reintento manual del registro del número (`POST /{PHONE_NUMBER_ID}/register`).
+   * Usa el PIN guardado en el canal. Mismo rate limit que subscribe-webhook.
+   */
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @Post(':channelId/register-phone')
+  async retryPhoneRegistration(
+    @Param('channelId') channelId: string,
+    @Req() req: AuthenticatedRequest,
+  ): Promise<PhoneRegistrationResponseDto> {
+    const merchantId = req.merchant.id;
+    this.logger.log(`Phone registration retry for channel ${channelId} by merchant ${merchantId}`);
+    return this.oauthService.retryPhoneRegistration(channelId, merchantId);
   }
 }

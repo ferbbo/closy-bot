@@ -69,6 +69,42 @@ describe('AC-02, AC-03: MetaEmbeddedSignupProvider', () => {
     });
   });
 
+  describe('S6.1-T2: registerPhoneNumber', () => {
+    it('POSTs messaging_product + pin with a Bearer token', async () => {
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ success: true }),
+      } as Response);
+
+      const result = await provider.registerPhoneNumber('phone-1', 'tok', '123456');
+
+      expect(result).toEqual({ success: true });
+      const [url, init] = (global.fetch as jest.Mock).mock.calls[0] as [string, RequestInit];
+      expect(url).toMatch(/\/phone-1\/register$/);
+      expect(init.method).toBe('POST');
+      expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok');
+      expect(JSON.parse(init.body as string)).toEqual({
+        messaging_product: 'whatsapp',
+        pin: '123456',
+      });
+    });
+
+    it('returns the Meta error without throwing', async () => {
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 400,
+        json: async () => ({ error: { message: 'PIN mismatch', code: 133005 } }),
+      } as Response);
+
+      const result = await provider.registerPhoneNumber('phone-1', 'tok', '123456');
+
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('400');
+      expect(result.error).toContain('133005');
+      expect(result.error).not.toContain('123456');
+    });
+  });
+
   describe('AC-03: exchangeCodeForToken', () => {
     it('should exchange code for access_token (mocked)', async () => {
       const code = 'test-code';

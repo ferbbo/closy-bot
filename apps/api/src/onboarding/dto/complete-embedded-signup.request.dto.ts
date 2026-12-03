@@ -47,6 +47,8 @@ export interface CompleteEmbeddedSignupResponseDto {
   channelId: string;
   displayName: string;
   status: 'pending' | 'connected' | 'error';
+  /** Motivo visible si algo quedó pendiente (p. ej. "Phone registration failed: …"). */
+  statusReason: string | null;
   webhookSubscribed: boolean;
 }
 

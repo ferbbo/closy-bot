@@ -214,4 +214,49 @@ export class MetaEmbeddedSignupProvider {
       };
     }
   }
+
+  /**
+   * S6.1-T2: registra el número en Cloud API (`POST /{PHONE_NUMBER_ID}/register`). Sin este
+   * paso el número no envía ni recibe mensajes. El PIN queda como PIN de verificación en dos
+   * pasos del número. Nunca loguea el PIN ni el token.
+   */
+  async registerPhoneNumber(
+    phoneNumberId: string,
+    accessToken: string,
+    pin: string,
+  ): Promise<{ success: boolean; error?: string }> {
+    const url = `${this.metaApiUrl}/${this.metaApiVersion}/${phoneNumberId}/register`;
+    this.logger.log(`Registering phone number: ${phoneNumberId}`);
+
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({ messaging_product: 'whatsapp', pin }),
+      });
+
+      if (!response.ok) {
+        const errorBody = (await response.json().catch(() => ({}))) as {
+          error?: { message?: string; code?: number };
+        };
+        const detail = errorBody.error?.message
+          ? ` - ${errorBody.error.message.substring(0, 200)}`
+          : '';
+        const code = errorBody.error?.code ? ` (code ${errorBody.error.code})` : '';
+        this.logger.warn(`Phone registration failed: ${response.status}${code}`);
+        return { success: false, error: `Meta API error: ${response.status}${code}${detail}` };
+      }
+
+      const data = (await response.json()) as { success?: boolean };
+      return data.success === true
+        ? { success: true }
+        : { success: false, error: 'Meta API did not confirm the registration' };
+    } catch (error) {
+      this.logger.error(`Phone registration error: ${(error as Error).message}`);
+      return { success: false, error: (error as Error).message };
+    }
+  }
 }

@@ -68,6 +68,15 @@ function toFailure(error: unknown): EmbeddedSignupFailure {
   return { reason: 'unknown_error', message: 'Error inesperado al conectar WhatsApp.' };
 }
 
+function registrationFailure(detail: string | null): EmbeddedSignupFailure {
+  return {
+    reason: 'phone_registration_failed',
+    message: `Conectamos tu cuenta, pero Meta no registró el número${
+      detail ? ` (${detail})` : ''
+    }. Reintenta el registro; si sigue fallando, contacta a soporte.`,
+  };
+}
+
 export function useWhatsAppEmbeddedSignup(options: {
   onConnected: (result: CompleteWhatsAppSignupResponse) => void;
 }) {
@@ -76,6 +85,7 @@ export function useWhatsAppEmbeddedSignup(options: {
   const [failure, setFailure] = useState<EmbeddedSignupFailure | null>(null);
   const configRef = useRef<EmbeddedSignupConfig | null>(null);
   const sdkRef = useRef<Awaited<ReturnType<typeof loadFacebookSdk>> | null>(null);
+  const pendingRef = useRef<CompleteWhatsAppSignupResponse | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -117,6 +127,12 @@ export function useWhatsAppEmbeddedSignup(options: {
         setStatus('completing');
         const result = await api.completeWhatsAppSignup(buildCompleteRequest(code, finish, state));
         setStatus('ready');
+        if (result.status === 'error') {
+          // El canal existe, pero Meta no registró el número (S6.1-T2): se muestra y se reintenta.
+          pendingRef.current = result;
+          setFailure(registrationFailure(result.statusReason));
+          return;
+        }
         onConnected(result);
       } catch (error) {
         freshConfig.catch(() => undefined);
@@ -126,5 +142,35 @@ export function useWhatsAppEmbeddedSignup(options: {
     })();
   }, [onConnected]);
 
-  return { status, failure, connect, clearFailure: () => setFailure(null) };
+  /** Reintenta `POST /onboarding/whatsapp/:channelId/register-phone` tras un registro fallido. */
+  const retryRegistration = useCallback(() => {
+    const pending = pendingRef.current;
+    if (!pending) return;
+    setFailure(null);
+    setStatus('completing');
+    void api
+      .retryPhoneRegistration(pending.channelId)
+      .then((res) => {
+        setStatus('ready');
+        if (!res.success) {
+          setFailure(registrationFailure(res.message ?? null));
+          return;
+        }
+        pendingRef.current = null;
+        onConnected({ ...pending, status: 'connected', statusReason: null });
+      })
+      .catch((error: unknown) => {
+        setStatus('ready');
+        setFailure(toFailure(error));
+      });
+  }, [onConnected]);
+
+  return {
+    status,
+    failure,
+    connect,
+    retryRegistration,
+    canRetryRegistration: failure?.reason === 'phone_registration_failed',
+    clearFailure: () => setFailure(null),
+  };
 }

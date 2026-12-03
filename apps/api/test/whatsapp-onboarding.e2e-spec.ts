@@ -704,4 +704,136 @@ describe('WhatsApp Embedded Signup v5 E2E (S6.1, Meta Sandbox)', () => {
     expect(res.body.reason).toBe('invalid_code');
     expect(await prisma.channel.count({ where: { merchantId } })).toBe(0);
   });
+  // ─── S6.1-T2: registro del número (POST /{PHONE_NUMBER_ID}/register) ──────────
+
+  const registerCalls = () =>
+    graph.calls().filter((c) => c.method === 'POST' && c.path.endsWith('/register'));
+
+  it('T2: registers the phone number after subscribed_apps with a 6-digit PIN saved in credentials', async () => {
+    const { state, cookie } = await getConfig();
+    const res = await complete(cookie, finishBody(state)).expect(200);
+
+    const calls = graph.calls();
+    const subscribeIdx = calls.findIndex((c) => c.path.endsWith('/subscribed_apps'));
+    const registerIdx = calls.findIndex((c) => c.path.endsWith('/register'));
+    expect(subscribeIdx).toBeGreaterThanOrEqual(0);
+    expect(registerIdx).toBeGreaterThan(subscribeIdx);
+    const register = calls[registerIdx];
+    expect(register.path).toContain(`/${SANDBOX_APP.phoneNumberId}/register`);
+    expect(register.body.messaging_product).toBe('whatsapp');
+    expect(register.body.pin).toMatch(/^\d{6}$/);
+
+    expect(res.body).toMatchObject({ status: 'connected', webhookSubscribed: true });
+    const channel = await prisma.channel.findUnique({ where: { id: res.body.channelId } });
+    const credentials = channel?.credentials as Record<string, unknown>;
+    expect(credentials.registrationPin).toBe(register.body.pin);
+    expect(credentials.phoneRegistered).toBe(true);
+    expect(channel?.status).toBe('connected');
+  });
+
+  it('T2: a register failure leaves the channel in error with a visible reason, and the retry endpoint fixes it with the same PIN', async () => {
+    graph.failNext('register', {
+      httpStatus: 400,
+      code: 133005,
+      message: 'Two step verification PIN mismatch',
+    });
+    const { state, cookie } = await getConfig();
+    const res = await complete(cookie, finishBody(state)).expect(200);
+
+    expect(res.body.status).toBe('error');
+    expect(res.body.statusReason).toContain('Phone registration failed');
+    let channel = await prisma.channel.findUnique({ where: { id: res.body.channelId } });
+    expect(channel?.status).toBe('error');
+    expect(channel?.webhookSubscribed).toBe(true);
+    const pin = (channel?.credentials as Record<string, unknown>).registrationPin;
+    expect(pin).toMatch(/^\d{6}$/);
+    expect((channel?.credentials as Record<string, unknown>).phoneRegistered).toBe(false);
+
+    // Reintentar la suscripción del webhook no oculta el error de registro.
+    await request(app.getHttpServer())
+      .post(`/onboarding/whatsapp/${res.body.channelId}/subscribe-webhook`)
+      .set('Cookie', `session_id=${SESSION}`)
+      .expect(201);
+    channel = await prisma.channel.findUnique({ where: { id: res.body.channelId } });
+    expect(channel?.status).toBe('error');
+
+    const retry = await request(app.getHttpServer())
+      .post(`/onboarding/whatsapp/${res.body.channelId}/register-phone`)
+      .set('Cookie', `session_id=${SESSION}`)
+      .expect(201);
+    expect(retry.body).toEqual({ success: true, message: 'Phone number registered' });
+    const calls = registerCalls();
+    expect(calls).toHaveLength(2);
+    expect(calls[1].body.pin).toBe(pin);
+
+    channel = await prisma.channel.findUnique({ where: { id: res.body.channelId } });
+    expect(channel?.status).toBe('connected');
+    expect(channel?.statusReason).toBeNull();
+    expect((channel?.credentials as Record<string, unknown>).phoneRegistered).toBe(true);
+  });
+
+  it('T2: the register retry reports a failure without throwing and keeps the error state', async () => {
+    graph.failNext('register', { httpStatus: 500, code: 1, message: 'Sandbox down' });
+    const { state, cookie } = await getConfig();
+    const res = await complete(cookie, finishBody(state)).expect(200);
+    graph.failNext('register', { httpStatus: 500, code: 1, message: 'Sandbox down' });
+
+    const retry = await request(app.getHttpServer())
+      .post(`/onboarding/whatsapp/${res.body.channelId}/register-phone`)
+      .set('Cookie', `session_id=${SESSION}`)
+      .expect(201);
+    expect(retry.body.success).toBe(false);
+    expect(retry.body.message).toContain('500');
+    const channel = await prisma.channel.findUnique({ where: { id: res.body.channelId } });
+    expect(channel?.status).toBe('error');
+  });
+
+  it('T2: the register retry requires a session and the channel owner', async () => {
+    const { state, cookie } = await getConfig();
+    const res = await complete(cookie, finishBody(state)).expect(200);
+    await request(app.getHttpServer())
+      .post(`/onboarding/whatsapp/${res.body.channelId}/register-phone`)
+      .expect(401);
+
+    const other = await prisma.merchant.create({
+      data: { name: 'Otro', whatsappNumber: '+573009990002', apiKey: 'api-key-es-v5-other' },
+    });
+    await prisma.session.create({
+      data: {
+        sessionId: 'session-es-v5-other',
+        merchantId: other.id,
+        expiresAt: new Date(Date.now() + 86400000),
+      },
+    });
+    try {
+      await request(app.getHttpServer())
+        .post(`/onboarding/whatsapp/${res.body.channelId}/register-phone`)
+        .set('Cookie', 'session_id=session-es-v5-other')
+        .expect(404);
+    } finally {
+      await prisma.session.deleteMany({ where: { merchantId: other.id } });
+      await prisma.merchant.delete({ where: { id: other.id } });
+    }
+  });
+
+  it('T2: reconnecting the same number reuses the stored PIN', async () => {
+    const first = await getConfig();
+    await complete(first.cookie, finishBody(first.state)).expect(200);
+    graph.issueSignupCode('second-code');
+    const second = await getConfig();
+    await complete(second.cookie, finishBody(second.state, { code: 'second-code' })).expect(200);
+
+    const calls = registerCalls();
+    expect(calls).toHaveLength(2);
+    expect(calls[1].body.pin).toBe(calls[0].body.pin);
+  });
+
+  it('T2: rejects a WhatsApp Business app number (coexistence) without registering or creating a channel', async () => {
+    const { state, cookie } = await getConfig();
+    const res = await complete(cookie, finishBody(state, { isOnBizApp: true })).expect(400);
+    expect(res.body.reason).toBe('coexistence_not_supported');
+    expect(res.body.message).toContain('WhatsApp Business app');
+    expect(graph.calls()).toHaveLength(0);
+    expect(await prisma.channel.count({ where: { merchantId } })).toBe(0);
+  });
 });
