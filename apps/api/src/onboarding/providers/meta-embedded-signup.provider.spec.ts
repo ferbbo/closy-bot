@@ -32,6 +32,43 @@ describe('AC-02, AC-03: MetaEmbeddedSignupProvider', () => {
     });
   });
 
+  describe('S6.1: Embedded Signup v5 (SDK de JS)', () => {
+    it('exposes only public launch data (no app secret)', () => {
+      const config = provider.getEmbeddedSignupConfig();
+      expect(config).toEqual({
+        appId,
+        configId,
+        graphApiVersion: expect.stringMatching(/^v\d+\.\d+$/),
+      });
+      expect(JSON.stringify(config)).not.toContain(appSecret);
+    });
+
+    it('exchanges a JS SDK code without redirect_uri', async () => {
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ access_token: 'tok', token_type: 'bearer' }),
+      } as Response);
+
+      await provider.exchangeCodeForToken('sdk-code');
+
+      const url = new URL((global.fetch as jest.Mock).mock.calls[0][0] as string);
+      expect(url.searchParams.get('code')).toBe('sdk-code');
+      expect(url.searchParams.has('redirect_uri')).toBe(false);
+    });
+
+    it('keeps redirect_uri for the legacy redirect flow', async () => {
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ access_token: 'tok', token_type: 'bearer' }),
+      } as Response);
+
+      await provider.exchangeCodeForToken('legacy-code', 'http://localhost:3000/cb');
+
+      const url = new URL((global.fetch as jest.Mock).mock.calls[0][0] as string);
+      expect(url.searchParams.get('redirect_uri')).toBe('http://localhost:3000/cb');
+    });
+  });
+
   describe('AC-03: exchangeCodeForToken', () => {
     it('should exchange code for access_token (mocked)', async () => {
       const code = 'test-code';

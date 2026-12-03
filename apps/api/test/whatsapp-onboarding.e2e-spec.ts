@@ -5,6 +5,13 @@ import cookieParser from 'cookie-parser';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/persistence/prisma/prisma.service';
 import { MetaEmbeddedSignupProvider } from '../src/onboarding/providers/meta-embedded-signup.provider';
+import {
+  FakeGraphApi,
+  SANDBOX_SIGNUP_CODE,
+  SANDBOX_VERIFIED_NAME,
+} from './meta-sandbox/fake-graph-api';
+import { applySandboxEnv, SANDBOX_CONFIG_ID } from './meta-sandbox/env';
+import { SANDBOX_APP } from './meta-sandbox/sandbox-app';
 
 /**
  * E2E tests for WhatsApp Onboarding (Meta Embedded Signup)
@@ -36,6 +43,7 @@ describe('WhatsApp Onboarding E2E (PR-13)', () => {
       exchangeCodeForToken: jest.fn(),
       fetchWabaInfo: jest.fn(),
       subscribeWebhook: jest.fn(),
+      registerPhoneNumber: jest.fn(),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
     } as any;
 
@@ -234,6 +242,28 @@ describe('WhatsApp Onboarding E2E (PR-13)', () => {
         where: { merchantId },
       });
       expect(channelCount).toBe(0);
+    });
+    it('S6.1: legacy redirect callback keeps its behavior (redirect_uri, phone_numbers[0], no register)', async () => {
+      const state = 'legacy-state';
+      const response = await request(app.getHttpServer())
+        .get(`/onboarding/whatsapp/callback?code=legacy-code&state=${state}`)
+        .set('Cookie', [sessionCookie, `meta_oauth_state=${state}`])
+        .expect(200);
+
+      expect(response.text).toContain("type: 'whatsapp-connected'");
+      expect(mockMetaProvider.exchangeCodeForToken).toHaveBeenCalledWith(
+        'legacy-code',
+        expect.stringContaining('/onboarding/whatsapp/callback'),
+      );
+      expect(mockMetaProvider.fetchWabaInfo).toHaveBeenCalledWith('mock-access-token');
+      expect(mockMetaProvider.subscribeWebhook).toHaveBeenCalledTimes(1);
+      expect(mockMetaProvider.registerPhoneNumber).not.toHaveBeenCalled();
+
+      const channel = await prisma.channel.findFirst({ where: { merchantId } });
+      expect(channel?.externalId).toBe('phone-456');
+      expect(channel?.status).toBe('connected');
+      const credentials = channel?.credentials as Record<string, unknown>;
+      expect(credentials.registrationPin).toBeUndefined();
     });
   });
 
@@ -477,5 +507,201 @@ describe('WhatsApp Onboarding E2E (PR-13)', () => {
 
       expect(response.body.message).toContain('not found or access denied');
     });
+  });
+});
+
+/**
+ * S6.1 — Embedded Signup v5 (SDK de JS) contra el Meta Sandbox.
+ *
+ * El dashboard pide la configuración (`GET /embedded-signup/config`, que fija la cookie de
+ * state), lanza `FB.login` con `extras.version = "v5"` y, con el evento FINISH, envía
+ * `code` + IDs del session info a `POST /complete`. Aquí se verifica el efecto observable:
+ * respuesta HTTP, llamadas al Graph API falso y la fila de `channels`.
+ */
+describe('WhatsApp Embedded Signup v5 E2E (S6.1, Meta Sandbox)', () => {
+  let app: INestApplication;
+  let prisma: PrismaService;
+  const graph = new FakeGraphApi();
+  let restoreEnv: () => void;
+  const SESSION = 'session-es-v5';
+  let merchantId: string;
+
+  beforeAll(async () => {
+    const { baseUrl } = await graph.start();
+    restoreEnv = applySandboxEnv(baseUrl);
+
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+    app = moduleFixture.createNestApplication();
+    app.use(cookieParser());
+    app.useGlobalPipes(
+      new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }),
+    );
+    await app.init();
+    prisma = app.get<PrismaService>(PrismaService);
+  });
+
+  afterAll(async () => {
+    await prisma?.$disconnect();
+    await app?.close();
+    await graph.stop();
+    restoreEnv?.();
+  });
+
+  beforeEach(async () => {
+    graph.reset();
+    const merchant = await prisma.merchant.create({
+      data: { name: 'Burger Barrio v5', whatsappNumber: '+573009990001', apiKey: 'api-key-es-v5' },
+    });
+    merchantId = merchant.id;
+    await prisma.session.create({
+      data: { sessionId: SESSION, merchantId, expiresAt: new Date(Date.now() + 86400000) },
+    });
+  });
+
+  afterEach(async () => {
+    await prisma.channel.deleteMany({ where: { merchantId } });
+    await prisma.session.deleteMany({ where: { merchantId } });
+    await prisma.merchant.deleteMany({ where: { id: merchantId } });
+  });
+
+  async function getConfig(): Promise<{
+    state: string;
+    cookie: string;
+    body: Record<string, unknown>;
+  }> {
+    const res = await request(app.getHttpServer())
+      .get('/onboarding/whatsapp/embedded-signup/config')
+      .set('Cookie', `session_id=${SESSION}`)
+      .expect(200);
+    const setCookie = ([] as string[]).concat(res.headers['set-cookie'] ?? []);
+    const stateCookie = setCookie.find((c) => c.startsWith('meta_oauth_state='));
+    expect(stateCookie).toBeDefined();
+    return {
+      state: res.body.state as string,
+      cookie: stateCookie!.split(';')[0],
+      body: res.body as Record<string, unknown>,
+    };
+  }
+
+  function complete(cookie: string, body: Record<string, unknown>) {
+    return request(app.getHttpServer())
+      .post('/onboarding/whatsapp/complete')
+      .set('Cookie', [`session_id=${SESSION}`, cookie])
+      .send(body);
+  }
+
+  const finishBody = (state: string, extra: Record<string, unknown> = {}) => ({
+    code: SANDBOX_SIGNUP_CODE,
+    phoneNumberId: SANDBOX_APP.phoneNumberId,
+    wabaId: SANDBOX_APP.wabaId,
+    businessId: 'sandbox-business-id',
+    state,
+    ...extra,
+  });
+
+  it('requires a session for config and complete (401)', async () => {
+    await request(app.getHttpServer())
+      .get('/onboarding/whatsapp/embedded-signup/config')
+      .expect(401);
+    await request(app.getHttpServer()).post('/onboarding/whatsapp/complete').send({}).expect(401);
+  });
+
+  it('GET /embedded-signup/config returns the SDK launch data and sets the state cookie', async () => {
+    const { state, body, cookie } = await getConfig();
+    expect(body).toEqual({
+      appId: SANDBOX_APP.appId,
+      configId: SANDBOX_CONFIG_ID,
+      graphApiVersion: SANDBOX_APP.apiVersion,
+      state,
+    });
+    expect(state).toMatch(/^[0-9a-f-]{36}$/);
+    expect(cookie).toBe(`meta_oauth_state=${state}`);
+  });
+
+  it('POST /complete exchanges the code, uses the session-info IDs and creates the channel', async () => {
+    const { state, cookie } = await getConfig();
+
+    const res = await complete(cookie, finishBody(state)).expect(200);
+
+    expect(res.body).toMatchObject({
+      channelId: expect.any(String),
+      displayName: SANDBOX_VERIFIED_NAME,
+      status: 'connected',
+      webhookSubscribed: true,
+    });
+
+    const calls = graph.calls();
+    const exchange = calls.find((c) => c.path.endsWith('/oauth/access_token'));
+    expect(exchange?.query).toMatchObject({
+      client_id: SANDBOX_APP.appId,
+      code: SANDBOX_SIGNUP_CODE,
+    });
+    // El código del SDK de JS se canjea sin redirect_uri.
+    expect(exchange?.query.redirect_uri).toBeUndefined();
+    expect(calls.some((c) => c.method === 'GET' && c.path.endsWith(`/${SANDBOX_APP.wabaId}`))).toBe(
+      true,
+    );
+    expect(
+      calls.some(
+        (c) => c.method === 'POST' && c.path.endsWith(`/${SANDBOX_APP.wabaId}/subscribed_apps`),
+      ),
+    ).toBe(true);
+
+    const channel = await prisma.channel.findUnique({ where: { id: res.body.channelId } });
+    expect(channel).toMatchObject({
+      merchantId,
+      externalId: SANDBOX_APP.phoneNumberId,
+      wabaId: SANDBOX_APP.wabaId,
+      status: 'connected',
+      webhookSubscribed: true,
+    });
+    const credentials = channel?.credentials as Record<string, unknown>;
+    expect(credentials).toMatchObject({
+      accessToken: SANDBOX_APP.accessToken,
+      phoneNumberId: SANDBOX_APP.phoneNumberId,
+      wabaId: SANDBOX_APP.wabaId,
+      businessId: 'sandbox-business-id',
+    });
+  });
+
+  it('POST /complete clears the state cookie (single use)', async () => {
+    const { state, cookie } = await getConfig();
+    const res = await complete(cookie, finishBody(state)).expect(200);
+    const setCookie = ([] as string[]).concat(res.headers['set-cookie'] ?? []);
+    expect(setCookie.some((c) => /^meta_oauth_state=;/.test(c))).toBe(true);
+  });
+
+  it('POST /complete rejects a state mismatch with 403 and calls nothing in Graph', async () => {
+    const { cookie } = await getConfig();
+    const res = await complete(cookie, finishBody('another-state')).expect(403);
+    expect(res.body.message).toContain('Invalid state parameter');
+    expect(graph.calls()).toHaveLength(0);
+    expect(await prisma.channel.count({ where: { merchantId } })).toBe(0);
+  });
+
+  it('POST /complete rejects a phone_number_id that is not in the WABA (400, no channel)', async () => {
+    const { state, cookie } = await getConfig();
+    const res = await complete(cookie, finishBody(state, { phoneNumberId: 'other-phone' })).expect(
+      400,
+    );
+    expect(res.body.message).toContain('phone_number_id');
+    expect(await prisma.channel.count({ where: { merchantId } })).toBe(0);
+  });
+
+  it('POST /complete validates the body (400 when code is missing)', async () => {
+    const { state, cookie } = await getConfig();
+    const body: Record<string, unknown> = finishBody(state);
+    delete body.code;
+    await complete(cookie, body).expect(400);
+    expect(graph.calls()).toHaveLength(0);
+  });
+
+  it('POST /complete maps an invalid code to 400 invalid_code without creating a channel', async () => {
+    const { state, cookie } = await getConfig();
+    const res = await complete(cookie, finishBody(state, { code: 'expired-code' })).expect(400);
+    expect(res.body.reason).toBe('invalid_code');
+    expect(await prisma.channel.count({ where: { merchantId } })).toBe(0);
   });
 });

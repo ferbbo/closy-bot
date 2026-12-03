@@ -35,6 +35,14 @@ export class MetaEmbeddedSignupProvider {
   }
 
   /**
+   * S6.1: datos públicos para lanzar Embedded Signup con el SDK de JS (`FB.init` + `FB.login`).
+   * Ninguno es secreto (el App Secret nunca sale del backend).
+   */
+  getEmbeddedSignupConfig(): { appId: string; configId: string; graphApiVersion: string } {
+    return { appId: this.appId, configId: this.configId, graphApiVersion: this.metaApiVersion };
+  }
+
+  /**
    * Generate Meta OAuth authorization URL
    * AC-02: should generate auth URL with state
    */
@@ -56,13 +64,14 @@ export class MetaEmbeddedSignupProvider {
   /**
    * Exchange authorization code for access token
    * AC-03: should exchange code for access_token
+   * S6.1: sin `redirectUri` (código del SDK de JS de Embedded Signup) no se envía `redirect_uri`.
    */
-  async exchangeCodeForToken(code: string, redirectUri: string): Promise<MetaTokenResponse> {
+  async exchangeCodeForToken(code: string, redirectUri?: string): Promise<MetaTokenResponse> {
     const url = `${this.metaApiUrl}/${this.metaApiVersion}/oauth/access_token`;
     const params = new URLSearchParams({
       client_id: this.appId,
       client_secret: this.appSecret,
-      redirect_uri: redirectUri,
+      ...(redirectUri ? { redirect_uri: redirectUri } : {}),
       code: code,
     });
 

@@ -9,7 +9,7 @@ import {
 import { randomUUID } from 'crypto';
 import { MetaEmbeddedSignupProvider } from './providers/meta-embedded-signup.provider';
 import { PrismaService } from '../persistence/prisma/prisma.service';
-import { WabaInfoDto } from './dto/waba-info.dto';
+import { MetaPhoneNumber, MetaWabaInfo, WabaInfoDto } from './dto/waba-info.dto';
 import { FeatureFlagsService } from '../common/feature-flags/feature-flags.service';
 
 interface ChannelCredentials {
@@ -17,6 +17,23 @@ interface ChannelCredentials {
   phoneNumberId?: string;
   wabaId?: string;
   appSecret?: string;
+  businessId?: string;
+}
+
+/** S6.1: datos del session info v5 + código de `FB.login`. */
+export interface EmbeddedSignupInput {
+  code: string;
+  phoneNumberId: string;
+  wabaId: string;
+  businessId?: string;
+  isOnBizApp?: boolean;
+}
+
+export interface OnboardedChannel {
+  channelId: string;
+  displayName: string;
+  status: 'pending' | 'connected' | 'error';
+  webhookSubscribed: boolean;
 }
 
 /**
@@ -61,6 +78,18 @@ export class MetaOAuthService {
   }
 
   /**
+   * S6.1: state (CSRF) + datos públicos para lanzar Embedded Signup v5 con el SDK de JS.
+   */
+  startEmbeddedSignup(): {
+    state: string;
+    appId: string;
+    configId: string;
+    graphApiVersion: string;
+  } {
+    return { state: randomUUID(), ...this.metaProvider.getEmbeddedSignupConfig() };
+  }
+
+  /**
    * Handle OAuth callback: exchange code, fetch WABA, create/update channel
    * REQ-05: Callback endpoint with exchange + create Channel
    * REQ-06: Automatic webhook subscription
@@ -88,9 +117,60 @@ export class MetaOAuthService {
       throw new BadRequestException('No phone numbers found in WABA');
     }
 
-    // Use first phone number (future: let user select)
+    // Use first phone number (legacy redirect flow; v5 uses the session-info phone_number_id)
     const phoneNumber = wabaInfo.phone_numbers[0];
-    const wabaData: WabaInfoDto = {
+    const { channelId, displayName } = await this.connectChannel(
+      merchantId,
+      this.toWabaData(wabaInfo, phoneNumber, accessToken),
+    );
+    return { channelId, displayName };
+  }
+
+  /**
+   * S6.1 — Embedded Signup v5 (SDK de JS). Mismo canje y misma creación de canal que
+   * `handleCallback`, pero con los IDs del session info (`phone_number_id`,
+   * `messaging_account_ids[0]`) en lugar de `phone_numbers[0]`, y sin `redirect_uri`
+   * (el código del SDK de JS no lo lleva).
+   */
+  async completeEmbeddedSignup(
+    merchantId: string,
+    input: EmbeddedSignupInput,
+  ): Promise<OnboardedChannel> {
+    this.logger.log(`Completing Embedded Signup v5 for merchant: ${merchantId}`);
+
+    const tokenResponse = await this.metaProvider.exchangeCodeForToken(input.code);
+    const accessToken = tokenResponse.access_token;
+    const wabaInfo = await this.metaProvider.fetchWabaInfo(accessToken, input.wabaId);
+
+    const phoneNumber = wabaInfo.phone_numbers?.find((p) => p.id === input.phoneNumberId);
+    if (!phoneNumber) {
+      throw new BadRequestException(
+        `phone_number_id ${input.phoneNumberId} not found in WABA ${input.wabaId}`,
+      );
+    }
+
+    const { channelId } = await this.connectChannel(
+      merchantId,
+      this.toWabaData(wabaInfo, phoneNumber, accessToken),
+      input.businessId ? { businessId: input.businessId } : {},
+    );
+
+    const channel = await this.prisma.channel.findUnique({ where: { id: channelId } });
+    if (!channel) throw new NotFoundException('Channel not found after onboarding');
+    return {
+      channelId: channel.id,
+      displayName: channel.displayName,
+      status: channel.status,
+      webhookSubscribed: channel.webhookSubscribed,
+    };
+  }
+
+  private toWabaData(
+    wabaInfo: MetaWabaInfo,
+    phoneNumber: MetaPhoneNumber,
+    accessToken: string,
+  ): WabaInfoDto {
+    return {
       wabaId: wabaInfo.id,
       wabaName: wabaInfo.name,
       phoneNumberId: phoneNumber.id,
@@ -98,7 +178,18 @@ export class MetaOAuthService {
       verifiedName: phoneNumber.verified_name,
       accessToken,
     };
+  }
 
+  /**
+   * Shared by both flows: idempotency by phone_number_id, multi-channel gating, channel
+   * create/update and automatic webhook subscription.
+   * REQ-06, REQ-09, AC-08, AC-09, AC-12, AC-13
+   */
+  private async connectChannel(
+    merchantId: string,
+    wabaData: WabaInfoDto,
+    extraCredentials: Partial<ChannelCredentials> = {},
+  ): Promise<{ channelId: string; displayName: string }> {
     // 3. Check idempotency: phone_number_id already exists?
     const existingChannel = await this.prisma.channel.findUnique({
       where: {
@@ -139,7 +230,11 @@ export class MetaOAuthService {
         `Updating existing channel ${existingChannel.id} for merchant ${merchantId} (idempotent)`,
       );
 
-      const updatedChannel = await this.updateChannelCredentials(existingChannel.id, wabaData);
+      const updatedChannel = await this.updateChannelCredentials(
+        existingChannel.id,
+        wabaData,
+        extraCredentials,
+      );
 
       // Attempt webhook subscription
       await this.attemptWebhookSubscription(updatedChannel.id, wabaData);
@@ -162,6 +257,7 @@ export class MetaOAuthService {
           phoneNumberId: wabaData.phoneNumberId,
           wabaId: wabaData.wabaId,
           appSecret: process.env.META_APP_SECRET,
+          ...extraCredentials,
         },
         wabaId: wabaData.wabaId,
         status: 'pending', // Initial status
@@ -183,7 +279,11 @@ export class MetaOAuthService {
   /**
    * Update existing channel credentials (idempotent flow)
    */
-  private async updateChannelCredentials(channelId: string, wabaData: WabaInfoDto) {
+  private async updateChannelCredentials(
+    channelId: string,
+    wabaData: WabaInfoDto,
+    extraCredentials: Partial<ChannelCredentials> = {},
+  ) {
     return this.prisma.channel.update({
       where: { id: channelId },
       data: {
@@ -192,6 +292,7 @@ export class MetaOAuthService {
           phoneNumberId: wabaData.phoneNumberId,
           wabaId: wabaData.wabaId,
           appSecret: process.env.META_APP_SECRET,
+          ...extraCredentials,
         },
         wabaId: wabaData.wabaId,
         displayName: wabaData.verifiedName,

@@ -29,6 +29,7 @@ describe('AC-14, AC-15: MetaOAuthService', () => {
     exchangeCodeForToken: jest.fn(),
     fetchWabaInfo: jest.fn(),
     subscribeWebhook: jest.fn(),
+    getEmbeddedSignupConfig: jest.fn(),
   };
 
   // Default: MVP mode (all B2 flags = false)
@@ -69,6 +70,71 @@ describe('AC-14, AC-15: MetaOAuthService', () => {
         result.state,
         expect.stringContaining('/callback'),
       );
+    });
+  });
+
+  describe('S6.1: completeEmbeddedSignup', () => {
+    const input = {
+      code: 'sdk-code',
+      phoneNumberId: 'phone-2',
+      wabaId: 'waba-1',
+      businessId: 'biz-1',
+    };
+
+    beforeEach(() => {
+      mockMetaProvider.exchangeCodeForToken.mockResolvedValue({
+        access_token: 'tok',
+        token_type: 'bearer',
+      });
+      mockMetaProvider.fetchWabaInfo.mockResolvedValue({
+        id: 'waba-1',
+        name: 'WABA',
+        phone_numbers: [
+          { id: 'phone-1', display_phone_number: '+571', verified_name: 'Primero' },
+          { id: 'phone-2', display_phone_number: '+572', verified_name: 'Segundo' },
+        ],
+      });
+      mockMetaProvider.subscribeWebhook.mockResolvedValue({ success: true });
+      mockPrismaService.channel.count.mockResolvedValue(0);
+      mockPrismaService.channel.create.mockResolvedValue({ id: 'ch-1', displayName: 'Segundo' });
+      mockPrismaService.channel.update.mockResolvedValue({});
+    });
+
+    it('uses the session-info phone_number_id (not phone_numbers[0]) and the given WABA', async () => {
+      mockPrismaService.channel.findUnique
+        .mockResolvedValueOnce(null) // idempotency lookup
+        .mockResolvedValueOnce({
+          id: 'ch-1',
+          displayName: 'Segundo',
+          status: 'connected',
+          webhookSubscribed: true,
+        });
+
+      const result = await service.completeEmbeddedSignup('merchant-1', input);
+
+      expect(mockMetaProvider.exchangeCodeForToken).toHaveBeenCalledWith('sdk-code');
+      expect(mockMetaProvider.fetchWabaInfo).toHaveBeenCalledWith('tok', 'waba-1');
+      expect(mockPrismaService.channel.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          externalId: 'phone-2',
+          displayName: 'Segundo',
+          wabaId: 'waba-1',
+          credentials: expect.objectContaining({ phoneNumberId: 'phone-2', businessId: 'biz-1' }),
+        }),
+      });
+      expect(result).toEqual({
+        channelId: 'ch-1',
+        displayName: 'Segundo',
+        status: 'connected',
+        webhookSubscribed: true,
+      });
+    });
+
+    it('rejects a phone_number_id that is not in the WABA', async () => {
+      await expect(
+        service.completeEmbeddedSignup('merchant-1', { ...input, phoneNumberId: 'nope' }),
+      ).rejects.toThrow('phone_number_id nope not found in WABA waba-1');
+      expect(mockPrismaService.channel.create).not.toHaveBeenCalled();
     });
   });
 
