@@ -50,6 +50,15 @@ export interface CompleteEmbeddedSignupResponseDto {
   /** Motivo visible si algo quedó pendiente (p. ej. "Phone registration failed: …"). */
   statusReason: string | null;
   webhookSubscribed: boolean;
+  /**
+   * Plantillas del catálogo creadas en la WABA (solo vertical de domicilios activa y comercio
+   * `restaurante`); `null` si no aplica.
+   */
+  templates: {
+    created: string[];
+    existing: string[];
+    failed: Array<{ name: string; error: string }>;
+  } | null;
 }
 
 /** Respuesta de `GET /onboarding/whatsapp/embedded-signup/config` (datos para `FB.init`/`FB.login`). */

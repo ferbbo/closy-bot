@@ -15,6 +15,9 @@ describe('AC-14, AC-15: MetaOAuthService', () => {
   let service: MetaOAuthService;
 
   const mockPrismaService = {
+    merchant: {
+      findUnique: jest.fn(),
+    },
     channel: {
       findUnique: jest.fn(),
       create: jest.fn(),
@@ -31,6 +34,7 @@ describe('AC-14, AC-15: MetaOAuthService', () => {
     subscribeWebhook: jest.fn(),
     getEmbeddedSignupConfig: jest.fn(),
     registerPhoneNumber: jest.fn(),
+    provisionCatalogTemplates: jest.fn(),
   };
 
   // Default: MVP mode (all B2 flags = false)
@@ -137,7 +141,9 @@ describe('AC-14, AC-15: MetaOAuthService', () => {
         status: 'connected',
         statusReason: null,
         webhookSubscribed: true,
+        templates: null, // MVP mode: delivery vertical off → no templates
       });
+      expect(mockMetaProvider.provisionCatalogTemplates).not.toHaveBeenCalled();
       // T2: register con un PIN de 6 dígitos que se guarda en credentials.
       const pin = mockMetaProvider.registerPhoneNumber.mock.calls[0][2] as string;
       expect(mockMetaProvider.registerPhoneNumber).toHaveBeenCalledWith('phone-2', 'tok', pin);
@@ -149,6 +155,46 @@ describe('AC-14, AC-15: MetaOAuthService', () => {
           credentials: expect.objectContaining({ registrationPin: pin, phoneRegistered: true }),
         }),
       });
+    });
+
+    it('T3: provisions catalog templates only for restaurants with the delivery vertical on', async () => {
+      const module: TestingModule = await buildModule({
+        isDeliveryEnabled: true,
+      } as Partial<typeof mockFeatureFlags>);
+      const svc = module.get<MetaOAuthService>(MetaOAuthService);
+      const report = { created: ['pedido_confirmado'], existing: [], failed: [] };
+      mockMetaProvider.registerPhoneNumber.mockResolvedValue({ success: true });
+      mockMetaProvider.provisionCatalogTemplates.mockResolvedValue(report);
+      const registration = {
+        id: 'ch-1',
+        externalId: 'phone-2',
+        credentials: { accessToken: 'tok' },
+        webhookSubscribed: true,
+      };
+      const final = {
+        ...registration,
+        displayName: 'Segundo',
+        status: 'connected',
+        statusReason: null,
+      };
+
+      mockPrismaService.merchant.findUnique.mockResolvedValueOnce({ industry: 'restaurante' });
+      mockPrismaService.channel.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(registration)
+        .mockResolvedValueOnce(final);
+      const result = await svc.completeEmbeddedSignup('merchant-1', input);
+      expect(mockMetaProvider.provisionCatalogTemplates).toHaveBeenCalledWith('waba-1', 'tok');
+      expect(result.templates).toEqual(report);
+
+      mockPrismaService.merchant.findUnique.mockResolvedValueOnce({ industry: 'ropa' });
+      mockPrismaService.channel.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(registration)
+        .mockResolvedValueOnce(final);
+      const other = await svc.completeEmbeddedSignup('merchant-1', input);
+      expect(other.templates).toBeNull();
+      expect(mockMetaProvider.provisionCatalogTemplates).toHaveBeenCalledTimes(1);
     });
 
     it('T2: rejects coexistence (is_on_biz_app) before calling Meta', async () => {

@@ -12,6 +12,7 @@ import { MetaEmbeddedSignupProvider } from './providers/meta-embedded-signup.pro
 import { PrismaService } from '../persistence/prisma/prisma.service';
 import { MetaPhoneNumber, MetaWabaInfo, WabaInfoDto } from './dto/waba-info.dto';
 import { FeatureFlagsService } from '../common/feature-flags/feature-flags.service';
+import type { TemplateProvisionReport } from '../verticals/delivery/messaging/whatsapp-template-provisioner';
 
 interface ChannelCredentials {
   accessToken?: string;
@@ -40,6 +41,8 @@ export interface OnboardedChannel {
   status: 'pending' | 'connected' | 'error';
   statusReason: string | null;
   webhookSubscribed: boolean;
+  /** S6.1-T3: plantillas del catálogo; `null` si no aplica (vertical apagada o no restaurante). */
+  templates: TemplateProvisionReport | null;
 }
 
 /**
@@ -173,6 +176,8 @@ export class MetaOAuthService {
 
     // S6.1-T2: paso 3 del Tech Provider, después de subscribed_apps.
     await this.attemptPhoneRegistration(channelId);
+    // S6.1-T3: plantillas del catálogo en la WABA del cliente (solo vertical de domicilios).
+    const templates = await this.provisionTemplates(merchantId, wabaInfo.id, accessToken);
 
     const channel = await this.prisma.channel.findUnique({ where: { id: channelId } });
     if (!channel) throw new NotFoundException('Channel not found after onboarding');
@@ -182,7 +187,36 @@ export class MetaOAuthService {
       status: channel.status,
       statusReason: channel.statusReason,
       webhookSubscribed: channel.webhookSubscribed,
+      templates,
     };
+  }
+
+  /**
+   * S6.1-T3: crea las plantillas utility del catálogo de domicilios en la WABA, idempotente.
+   * Gated: `isDeliveryEnabled` (false en FEATURES_MODE=mvp) y `merchant.industry === 'restaurante'`.
+   * Un error de Meta no rompe el alta: queda en `failed` y se puede repetir con el script.
+   */
+  private async provisionTemplates(
+    merchantId: string,
+    wabaId: string,
+    accessToken: string,
+  ): Promise<TemplateProvisionReport | null> {
+    if (!this.featureFlags.isDeliveryEnabled) return null;
+    const merchant = await this.prisma.merchant.findUnique({
+      where: { id: merchantId },
+      select: { industry: true },
+    });
+    if (merchant?.industry !== 'restaurante') return null;
+    try {
+      return await this.metaProvider.provisionCatalogTemplates(wabaId, accessToken);
+    } catch (error) {
+      this.logger.error(`Template provisioning failed: ${(error as Error).message}`);
+      return {
+        created: [],
+        existing: [],
+        failed: [{ name: '*', error: (error as Error).message }],
+      };
+    }
   }
 
   /**

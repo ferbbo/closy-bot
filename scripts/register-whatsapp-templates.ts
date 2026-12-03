@@ -13,11 +13,17 @@
  *   TEMPLATE_LANGUAGE  (opcional)   por defecto 'es'
  *
  * Nunca corre en CI: con CI=true y --apply aborta.
+ *
+ * --apply es idempotente (S6.1-T3): usa el mismo provisionador que el alta por Embedded
+ * Signup, que lista las plantillas de la WABA y solo crea las que faltan. Desde S6.1 el alta
+ * (`POST /onboarding/whatsapp/complete`) ya las crea sola; el script queda para WABAs
+ * conectadas antes o para reintentar las que fallaron.
  */
 import {
   WHATSAPP_TEMPLATES,
   toGraphTemplatePayload,
 } from '../apps/api/src/verticals/delivery/messaging/whatsapp-templates.catalog';
+import { provisionWhatsAppTemplates } from '../apps/api/src/verticals/delivery/messaging/whatsapp-template-provisioner';
 
 async function main(): Promise<number> {
   const apply = process.argv.includes('--apply');
@@ -45,22 +51,17 @@ async function main(): Promise<number> {
     return 1;
   }
 
-  let failures = 0;
-  for (const payload of payloads) {
-    const res = await fetch(`${apiUrl}/${apiVersion}/${wabaId}/message_templates`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const body = (await res.text()).slice(0, 300);
-    if (res.ok) {
-      console.log(`OK   ${payload.name}: ${body}`);
-    } else {
-      failures += 1;
-      console.error(`FAIL ${payload.name}: HTTP ${res.status} ${body}`);
-    }
-  }
-  return failures === 0 ? 0 : 1;
+  const report = await provisionWhatsAppTemplates({
+    apiUrl,
+    apiVersion,
+    wabaId,
+    accessToken: token,
+    language,
+  });
+  for (const name of report.created) console.log(`OK     ${name}`);
+  for (const name of report.existing) console.log(`EXISTS ${name}`);
+  for (const { name, error } of report.failed) console.error(`FAIL   ${name}: ${error}`);
+  return report.failed.length === 0 ? 0 : 1;
 }
 
 main()

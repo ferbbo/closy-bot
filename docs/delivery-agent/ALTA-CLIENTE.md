@@ -10,8 +10,8 @@
 | 1 | Recopilar datos del restaurante | Operador + restaurante | 30–60 min |
 | 2 | Cuenta en el dashboard e industria `restaurante` | Restaurante + operador | 10 min |
 | 3 | Número del encargado | Operador | 2 min |
-| 4 | Conectar WhatsApp (Embedded Signup) | Restaurante (con el operador) | 15–30 min |
-| 5 | Registrar las 10 plantillas | Operador | 10 min + espera de aprobación de Meta **(verificar tiempos)** |
+| 4 | Conectar WhatsApp (Embedded Signup v5) | Restaurante (con el operador) | 15–30 min |
+| 5 | Plantillas (las crea el alta; revisar aprobación) | Operador | 5 min + espera de aprobación de Meta **(verificar tiempos)** |
 | 6 | Cargar el catálogo | Operador | 30–60 min |
 | 7 | Configuración comercial (zonas, horario, pagos, FAQ) | Operador | 30 min |
 | 8 | Pruebas de aceptación | Operador | 45 min |
@@ -95,45 +95,52 @@ Respuesta esperada: `"whatsappNumber": "573001234567"`. Un valor que no es telé
 - El reconocimiento compara solo los dígitos, así que funciona aunque Meta envíe el número sin "+".
 - Verificación en el paso 8: el encargado escribe `ayuda` al número del bot y recibe la lista de comandos.
 
-## Paso 4 — Conectar WhatsApp (Embedded Signup)
+## Paso 4 — Conectar WhatsApp (Embedded Signup v5)
+
+Requisitos del lado de Closy (una sola vez, los hace el owner en Meta, ver [`docs/setup/meta-embedded-signup.md`](../setup/meta-embedded-signup.md) §3): configuración de Facebook Login for Business tipo **Embedded Signup** con **Cloud API** (su ID en `META_CONFIG_ID`) y el dominio del dashboard en **Allowed Domains for the JavaScript SDK**.
 
 Con el restaurante presente (necesita su Facebook y recibir un código en el número del bot):
 
-1. En el dashboard, sección de canales/onboarding → **Conectar WhatsApp** (llama a `GET /onboarding/whatsapp/start`).
+1. En el dashboard, paso **Canal** del onboarding o **Canales** → **Conectar WhatsApp**. Se abre la ventana de Meta con el SDK de JS (Embedded Signup **v5**, con el onboarding de la WhatsApp Business app **desactivado**).
 2. En la ventana de Meta, el restaurante:
    1. Entra con su Facebook.
    2. Elige o crea su **Business Portfolio**.
    3. Elige o crea su **cuenta de WhatsApp Business (WABA)**.
-   4. Registra el **número** y el **nombre visible**, y verifica con el código SMS/llamada.
-   5. Acepta los permisos para Closy.
-3. Al volver, el backend (`meta-oauth.service.ts`) crea el canal en `channels` con el token, `phoneNumberId` y `wabaId`, y suscribe el WABA al webhook.
+   4. Registra el **número** y el **nombre visible**, y verifica con el código SMS/llamada. **El número no puede estar en la app WhatsApp Business** (coexistencia no soportada): si lo está, hay que borrar la cuenta de la app en ese número antes o usar otro número.
+   5. Acepta los permisos para Closy y pulsa **Finalizar** (cerrar con la X en la última pantalla no entrega el código y el alta no se completa).
+3. El dashboard envía el código y los IDs del session info a `POST /onboarding/whatsapp/complete`. El backend (`meta-oauth.service.ts`), en orden:
+   1. canjea el código por el token del negocio;
+   2. crea o actualiza el canal en `channels` con el token, `phoneNumberId`, `wabaId` y `businessId`;
+   3. suscribe la WABA al webhook (`subscribed_apps`);
+   4. **registra el número** en Cloud API (`POST /{phone_number_id}/register`) con un PIN de 6 dígitos aleatorio, que queda en `channels.credentials.registrationPin` (es el PIN de verificación en dos pasos del número: no se comparte ni se imprime);
+   5. crea las 10 plantillas utility (Paso 5).
 4. Verificar:
    ```bash
    curl "$API/channels" -H "Cookie: session_id=$SID"
    ```
-   Esperado: un canal `WHATSAPP` con `status: connected` y `webhookSubscribed: true`. Si `webhookSubscribed` es `false`: `POST $API/onboarding/whatsapp/<channelId>/subscribe-webhook` (o `POST $API/channels/<id>/retry-webhook`).
+   Esperado: un canal `WHATSAPP` con `status: connected` y `webhookSubscribed: true`.
+   - Si `webhookSubscribed` es `false`: `POST $API/onboarding/whatsapp/<channelId>/subscribe-webhook` (o `POST $API/channels/<id>/retry-webhook`).
+   - Si `status` es `error` con `statusReason` "Phone registration failed: …": el número no quedó registrado y **no envía ni recibe mensajes**. Reintentar con el botón **Reintentar registro del número** del dashboard o `POST $API/onboarding/whatsapp/<channelId>/register-phone`. Si Meta responde que el PIN no coincide, el número ya tenía verificación en dos pasos: el restaurante la desactiva en WhatsApp Manager y se reintenta.
 5. Pendientes del lado del restaurante en su Business Manager: medio de pago para Meta y, si Meta lo pide, verificación del negocio.
 
-Errores comunes: ver `docs/setup/meta-embedded-signup.md` §8 (state mismatch 403, número ya conectado 409, suscripción fallida).
+Errores comunes: ver `docs/setup/meta-embedded-signup.md` §8 (state 403, código vencido `invalid_code`, coexistencia `coexistence_not_supported`, número ya conectado 409, suscripción o registro fallidos).
 
 ---
 
-## Paso 5 — Registrar las 10 plantillas utility en su WABA
+## Paso 5 — Plantillas utility en su WABA (automático)
 
 Las notificaciones iniciadas por el negocio (confirmación, estados, pago, comanda, alertas) **solo** salen como plantillas aprobadas (RN-15, RN-31). Se registran por WABA.
 
-1. En la terminal del operador, cargar el WABA y el token del canal **sin imprimirlos**:
+1. El alta del Paso 4 crea las 10 plantillas del catálogo (`messaging/whatsapp-templates.catalog.ts`) en la WABA del restaurante, si la vertical está activa (`FEATURES_MODE` ≠ `mvp`, `DELIVERY_ENABLED=true`) y el comercio tiene industria `restaurante` (Paso 2). Es idempotente: las que ya existen en ese idioma no se vuelven a crear. La respuesta de `POST /onboarding/whatsapp/complete` trae `templates: { created, existing, failed }`.
+2. Si alguna quedó en `failed`, o la WABA se conectó antes de S6.1, el operador puede repetir con el script, que usa el mismo catálogo y la misma lógica idempotente:
    ```bash
    export WABA_ID=$(psql "$DIRECT_DB_URL" -Atc \
      "SELECT waba_id FROM channels WHERE merchant_id='<merchant_id>' AND type='WHATSAPP' AND is_active LIMIT 1")
    export WHATSAPP_ACCESS_TOKEN=$(psql "$DIRECT_DB_URL" -Atc \
      "SELECT credentials->>'accessToken' FROM channels WHERE merchant_id='<merchant_id>' AND type='WHATSAPP' AND is_active LIMIT 1")
    export WHATSAPP_API_VERSION=<versión vigente>
-   ```
-2. Revisar los payloads y luego registrar:
-   ```bash
    pnpm tsx scripts/register-whatsapp-templates.ts            # dry-run: imprime las 10
-   pnpm tsx scripts/register-whatsapp-templates.ts --apply    # registra en Meta
+   pnpm tsx scripts/register-whatsapp-templates.ts --apply    # crea las que falten (OK / EXISTS / FAIL)
    unset WHATSAPP_ACCESS_TOKEN
    ```
 3. Esperar la aprobación (WhatsApp Manager → Plantillas). Los webhooks `message_template_status_update` actualizan `whatsapp_template_states`:
@@ -142,7 +149,9 @@ Las notificaciones iniciadas por el negocio (confirmación, estados, pago, coman
    JOIN channels c ON c.id = s.channel_id WHERE c.merchant_id = '<merchant_id>';
    ```
    Las 10 deben quedar `APPROVED` + `UTILITY`: `pedido_confirmado`, `pago_pendiente`, `pago_confirmado`, `pedido_en_preparacion`, `pedido_en_camino`, `pedido_entregado`, `pedido_cancelado`, `seguimiento_atencion`, `comanda_nuevo_pedido`, `alerta_operacion`.
-4. Si alguna queda rechazada o en MARKETING: no se usa (el sistema cae a texto libre si la ventana de 24 h está abierta, si no la omite y avisa al encargado). Ajustar el texto en `messaging/whatsapp-templates.catalog.ts` (el lint de tests bloquea palabras promocionales) y volver a registrar.
+4. Si alguna queda rechazada o en MARKETING: no se usa (el sistema cae a texto libre si la ventana de 24 h está abierta, si no la omite y avisa al encargado). Ajustar el texto en `messaging/whatsapp-templates.catalog.ts` (el lint de tests bloquea palabras promocionales) y volver a correr el script.
+
+Template Library de Meta: el mapeo de nuestras plantillas con la librería está en [`TEMPLATES-LIBRARY.md`](./TEMPLATES-LIBRARY.md). Hoy **no** se usa ninguna plantilla de la librería (mapeo pendiente).
 
 Alternativa: si el restaurante dio acceso de socio a Closy sobre su WABA, el operador puede crear y revisar las plantillas con Claude + MCP de WhatsApp Business. Mismo contenido, sin copiar tokens.
 
@@ -362,6 +371,8 @@ Los cambios en la BD se reflejan en el siguiente mensaje: un resumen hecho antes
 | Notas de voz o fotos responden "¿Me lo escribes?" | Token del canal inválido, o media muy grande (audio > 2 min/16 MB, imagen > 10 MB) | Revisar canal (paso 4) y logs |
 | Un estado no le llega al cliente | Opt-out del cliente, plantilla no aprobada o tope de 6 mensajes por pedido | Logs `skipped: …`; paso 5 si es la plantilla |
 | El agente no encuentra un producto | Nombre distinto a como lo escriben los clientes | Ajustar nombre o descripción en el catálogo |
+| El canal quedó `status: error` "Phone registration failed" | `/register` falló (p. ej. el número ya tenía otro PIN de 2 pasos) | Paso 4.4: `register-phone` |
+| "Ese número está en la app WhatsApp Business" al conectar | Coexistencia no soportada | Paso 4.2.4: otro número o borrar la cuenta de la app |
 | Barrio no reconocido | Falta alias | Agregar a `zones[].aliases` |
 
 ## Checklist de alta
@@ -369,7 +380,7 @@ Los cambios en la BD se reflejan en el siguiente mensaje: un resumen hecho antes
 - [ ] Paso 1 datos completos (★)
 - [ ] Paso 2 comercio con `industry = restaurante`
 - [ ] Paso 3 número del encargado configurado (`GET /merchants/me` lo muestra)
-- [ ] Paso 4 canal `connected` y webhook suscrito
+- [ ] Paso 4 canal `connected`, webhook suscrito y número registrado (`credentials.phoneRegistered = true`)
 - [ ] Paso 5 las 10 plantillas `APPROVED` + `UTILITY`
 - [ ] Paso 6 catálogo importado y revisado
 - [ ] Paso 7 configuración comercial completa + FAQ

@@ -12,6 +12,9 @@ import {
 } from './meta-sandbox/fake-graph-api';
 import { applySandboxEnv, SANDBOX_CONFIG_ID } from './meta-sandbox/env';
 import { SANDBOX_APP } from './meta-sandbox/sandbox-app';
+import { WHATSAPP_TEMPLATES } from '../src/verticals/delivery/messaging/whatsapp-templates.catalog';
+import { FeatureFlagsService } from '../src/common/feature-flags/feature-flags.service';
+import { ConfigService } from '@nestjs/config';
 
 /**
  * E2E tests for WhatsApp Onboarding (Meta Embedded Signup)
@@ -835,5 +838,201 @@ describe('WhatsApp Embedded Signup v5 E2E (S6.1, Meta Sandbox)', () => {
     expect(res.body.message).toContain('WhatsApp Business app');
     expect(graph.calls()).toHaveLength(0);
     expect(await prisma.channel.count({ where: { merchantId } })).toBe(0);
+  });
+});
+
+/**
+ * S6.1-T3 — Al terminar el alta, la API crea las 10 plantillas del catálogo en la WABA del
+ * cliente (idempotente). Solo con la vertical activa (FEATURES_MODE != mvp, DELIVERY_ENABLED)
+ * y `merchant.industry === 'restaurante'`.
+ */
+describe('WhatsApp Embedded Signup v5 — catalog templates (S6.1-T3, Meta Sandbox)', () => {
+  let app: INestApplication;
+  let prisma: PrismaService;
+  const graph = new FakeGraphApi();
+  let restoreEnv: () => void;
+  const prevFlags = { mode: process.env.FEATURES_MODE, enabled: process.env.DELIVERY_ENABLED };
+  const SESSION = 'session-es-v5-tpl';
+  let merchantId: string;
+
+  beforeAll(async () => {
+    const { baseUrl } = await graph.start();
+    restoreEnv = applySandboxEnv(baseUrl);
+    process.env.FEATURES_MODE = 'dev';
+    process.env.DELIVERY_ENABLED = 'true';
+    // ConfigModule ya leyó el entorno al importar AppModule: flags explícitos para esta suite.
+    const flags = new FeatureFlagsService({
+      get: (key: string) => ({ FEATURES_MODE: 'dev', DELIVERY_ENABLED: true })[key],
+    } as unknown as ConfigService);
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    })
+      .overrideProvider(FeatureFlagsService)
+      .useValue(flags)
+      .compile();
+    app = moduleFixture.createNestApplication();
+    app.use(cookieParser());
+    app.useGlobalPipes(
+      new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }),
+    );
+    await app.init();
+    prisma = app.get<PrismaService>(PrismaService);
+  });
+
+  afterAll(async () => {
+    await prisma?.$disconnect();
+    await app?.close();
+    await graph.stop();
+    restoreEnv?.();
+    for (const [key, value] of [
+      ['FEATURES_MODE', prevFlags.mode],
+      ['DELIVERY_ENABLED', prevFlags.enabled],
+    ] as const) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  async function createMerchant(industry: string | null) {
+    graph.reset();
+    const merchant = await prisma.merchant.create({
+      data: {
+        name: 'Burger Barrio tpl',
+        whatsappNumber: '+573009990003',
+        apiKey: `api-key-es-v5-tpl-${industry ?? 'none'}`,
+        industry,
+      },
+    });
+    merchantId = merchant.id;
+    await prisma.session.create({
+      data: { sessionId: SESSION, merchantId, expiresAt: new Date(Date.now() + 86400000) },
+    });
+  }
+
+  afterEach(async () => {
+    await prisma.channel.deleteMany({ where: { merchantId } });
+    await prisma.session.deleteMany({ where: { merchantId } });
+    await prisma.merchant.deleteMany({ where: { id: merchantId } });
+  });
+
+  async function signup(code = SANDBOX_SIGNUP_CODE) {
+    const cfg = await request(app.getHttpServer())
+      .get('/onboarding/whatsapp/embedded-signup/config')
+      .set('Cookie', `session_id=${SESSION}`)
+      .expect(200);
+    const cookie = ([] as string[])
+      .concat(cfg.headers['set-cookie'] ?? [])
+      .find((c) => c.startsWith('meta_oauth_state='))!
+      .split(';')[0];
+    return request(app.getHttpServer())
+      .post('/onboarding/whatsapp/complete')
+      .set('Cookie', [`session_id=${SESSION}`, cookie])
+      .send({
+        code,
+        phoneNumberId: SANDBOX_APP.phoneNumberId,
+        wabaId: SANDBOX_APP.wabaId,
+        businessId: 'sandbox-business-id',
+        state: cfg.body.state,
+      })
+      .expect(200);
+  }
+
+  it('creates the 10 catalog templates in the client WABA after registering the number', async () => {
+    await createMerchant('restaurante');
+    const res = await signup();
+
+    expect(res.body.templates).toEqual({
+      created: WHATSAPP_TEMPLATES.map((t) => t.name),
+      existing: [],
+      failed: [],
+    });
+    const registered = graph.registeredTemplates();
+    expect(registered.map((t) => t.name).sort()).toEqual(
+      WHATSAPP_TEMPLATES.map((t) => t.name).sort(),
+    );
+    expect(new Set(registered.map((t) => `${t.category}/${t.language}`))).toEqual(
+      new Set(['UTILITY/es']),
+    );
+    const calls = graph.calls();
+    const registerIdx = calls.findIndex((c) => c.path.endsWith('/register'));
+    const firstTemplateIdx = calls.findIndex(
+      (c) => c.method === 'POST' && c.path.endsWith('/message_templates'),
+    );
+    expect(firstTemplateIdx).toBeGreaterThan(registerIdx);
+  });
+
+  it('is idempotent: a second signup of the same WABA does not fail and creates nothing new', async () => {
+    await createMerchant('restaurante');
+    await signup();
+    graph.issueSignupCode('again-code');
+    const res = await signup('again-code');
+
+    expect(res.body.templates.created).toEqual([]);
+    expect(res.body.templates.existing).toHaveLength(10);
+    expect(res.body.templates.failed).toEqual([]);
+    expect(graph.registeredTemplates()).toHaveLength(10);
+  });
+
+  it('a template error does not break the signup and is reported', async () => {
+    await createMerchant('restaurante');
+    graph.failNext('templates', { httpStatus: 500, code: 1, message: 'Sandbox down' });
+    const res = await signup();
+
+    // el primer intento (listado) falla, el create detecta duplicados por sí mismo
+    expect(res.body.status).toBe('connected');
+    expect(res.body.templates.created).toHaveLength(10);
+  });
+
+  it('does not create templates for a merchant that is not a restaurant', async () => {
+    await createMerchant(null);
+    const res = await signup();
+
+    expect(res.body.status).toBe('connected');
+    expect(res.body.templates).toBeNull();
+    expect(graph.calls().some((c) => c.path.endsWith('/message_templates'))).toBe(false);
+  });
+
+  it('sandbox: accepts a Template Library create (library_template_name, UTILITY only)', async () => {
+    const { baseUrl } = await graph.start();
+    const url = `${baseUrl}/${SANDBOX_APP.apiVersion}/${SANDBOX_APP.wabaId}/message_templates`;
+    const headers = {
+      Authorization: `Bearer ${SANDBOX_APP.accessToken}`,
+      'Content-Type': 'application/json',
+    };
+    const ok = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: 'mi_actualizacion_entrega',
+        language: 'es',
+        category: 'UTILITY',
+        library_template_name: 'sandbox_delivery_update',
+      }),
+    });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ status: 'APPROVED', category: 'UTILITY' });
+
+    const marketing = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: 'otra',
+        language: 'es',
+        category: 'MARKETING',
+        library_template_name: 'sandbox_delivery_update',
+      }),
+    });
+    expect(marketing.status).toBe(400);
+    const unknown = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        name: 'otra',
+        language: 'es',
+        category: 'UTILITY',
+        library_template_name: 'does_not_exist',
+      }),
+    });
+    expect(unknown.status).toBe(400);
   });
 });

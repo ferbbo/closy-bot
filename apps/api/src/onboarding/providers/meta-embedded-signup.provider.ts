@@ -1,5 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { MetaTokenResponse, MetaWabaInfo } from '../dto/waba-info.dto';
+import {
+  provisionWhatsAppTemplates,
+  TemplateProvisionReport,
+} from '../../verticals/delivery/messaging/whatsapp-template-provisioner';
 
 interface MetaDebugTokenScope {
   scope: string;
@@ -258,5 +262,25 @@ export class MetaEmbeddedSignupProvider {
       this.logger.error(`Phone registration error: ${(error as Error).message}`);
       return { success: false, error: (error as Error).message };
     }
+  }
+
+  /**
+   * S6.1-T3: crea en la WABA las plantillas del catálogo de la vertical de domicilios, de
+   * forma idempotente (mismo catálogo que `scripts/register-whatsapp-templates.ts`).
+   */
+  async provisionCatalogTemplates(
+    wabaId: string,
+    accessToken: string,
+  ): Promise<TemplateProvisionReport> {
+    const report = await provisionWhatsAppTemplates({
+      apiUrl: this.metaApiUrl,
+      apiVersion: this.metaApiVersion,
+      wabaId,
+      accessToken,
+    });
+    this.logger.log(
+      `Templates for WABA ${wabaId}: created=${report.created.length} existing=${report.existing.length} failed=${report.failed.length}`,
+    );
+    return report;
   }
 }
