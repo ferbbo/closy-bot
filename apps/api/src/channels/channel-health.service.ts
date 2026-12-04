@@ -7,6 +7,7 @@ import {
   RefreshStatusResponseDto,
 } from './dto/channel-health.dto';
 import { Channel } from '@prisma/client';
+import { whatsappApiUrl, whatsappApiVersion } from '../common/config/whatsapp-api.config';
 
 interface ChannelCredentials {
   accessToken?: string;
@@ -246,7 +247,7 @@ export class ChannelHealthService {
     try {
       // Query Meta Graph API: GET /{phone_number_id}
       const response = await fetch(
-        `https://graph.facebook.com/v18.0/${credentials.phoneNumberId}`,
+        `${whatsappApiUrl()}/${whatsappApiVersion()}/${credentials.phoneNumberId}`,
         {
           headers: {
             Authorization: `Bearer ${credentials.accessToken}`,

@@ -223,9 +223,7 @@ export class IntentRouterService {
         // Give it enough score to trigger SEARCH_PRODUCT (threshold is 2)
         // Boosted to 5 to ensure it clearly wins over ADD_TO_CART context bonus
         scores.set('SEARCH_PRODUCT', Math.max(currentScore, 5));
-        this.logger.debug(
-          `Conjunction continuation detected: "${normalized}" → SEARCH_PRODUCT boosted to 5`,
-        );
+        this.logger.debug(`Conjunction continuation detected → SEARCH_PRODUCT boosted to 5`);
       }
     }
 
@@ -239,9 +237,7 @@ export class IntentRouterService {
       );
       if (isSelection) {
         scores.set('ADD_TO_CART', 6); // HIGH confidence (> threshold_high=5), will win
-        this.logger.debug(
-          `Post-search selection phrase detected: "${normalized}" → ADD_TO_CART forced to 6`,
-        );
+        this.logger.debug(`Post-search selection phrase detected → ADD_TO_CART forced to 6`);
       }
     }
 

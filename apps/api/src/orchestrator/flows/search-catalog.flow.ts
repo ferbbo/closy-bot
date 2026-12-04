@@ -227,7 +227,7 @@ export class SearchCatalogFlow {
     const sanitizedQuery = this.sanitizeQuery(query);
 
     this.logger.log(
-      `SearchCatalogFlow: merchant=${merchantId} raw="${query}" sanitized="${sanitizedQuery}"`,
+      `SearchCatalogFlow: merchant=${merchantId} rawLength=${query.length} sanitizedLength=${sanitizedQuery.length}`,
     );
 
     // PR-04.1 REQ-01: Empty query after sanitization → ask user for keyword

@@ -140,7 +140,7 @@ export class ProductRepository {
     const shouldTryNormalized = normalizedFtsQuery !== ftsQuery;
 
     this.logger.debug(
-      `FTS query: "${query}" → fts: "${ftsQuery}"${shouldTryNormalized ? ` → normalized: "${normalizedFtsQuery}"` : ''}`,
+      `FTS search (queryLength: ${query.length}, normalized: ${shouldTryNormalized})`,
     );
 
     try {
@@ -149,21 +149,19 @@ export class ProductRepository {
 
       // Second attempt: normalized query (if different and first failed)
       if (products.length === 0 && shouldTryNormalized) {
-        this.logger.debug(`FTS retry with normalized query: "${normalizedFtsQuery}"`);
+        this.logger.debug(`FTS retry with normalized query`);
         products = await this.executeFtsQuery(merchantId, normalizedFtsQuery, limit);
       }
 
       // Third attempt: trigram similarity search (fuzzy matching)
       if (products.length === 0) {
-        this.logger.debug(`FTS returned 0 results, trying trigram search for: "${ftsQuery}"`);
+        this.logger.debug(`FTS returned 0 results, trying trigram search`);
         products = await this.searchTrigram(merchantId, ftsQuery, limit);
       }
 
       // Fourth attempt (last resort): ILIKE search
       if (products.length === 0) {
-        this.logger.log(
-          `Trigram returned 0 results for query "${query}", falling back to ILIKE search`,
-        );
+        this.logger.log(`Trigram returned 0 results, falling back to ILIKE search`);
         return this.search(merchantId, query, limit, true);
       }
 
@@ -307,7 +305,7 @@ export class ProductRepository {
       return [];
     }
 
-    this.logger.debug(`Trigram words after filtering: [${words.join(', ')}]`);
+    this.logger.debug(`Trigram words after filtering: ${words.length}`);
 
     // Search each word independently and combine results
     // This avoids complex dynamic SQL and works reliably
@@ -337,9 +335,7 @@ export class ProductRepository {
     // Sort by best similarity and return top N
     const sorted = Array.from(allResults.values()).sort((a, b) => b.similarity - a.similarity);
 
-    this.logger.debug(
-      `Trigram search for "${query}" found ${sorted.length} products (words: ${words.join(', ')})`,
-    );
+    this.logger.debug(`Trigram search found ${sorted.length} products (words: ${words.length})`);
 
     return sorted.slice(0, limit);
   }

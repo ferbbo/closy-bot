@@ -6,6 +6,8 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    /** Código de error estable del backend (p. ej. `invalid_code`), si lo envía. */
+    public reason?: string,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -27,9 +29,13 @@ export async function apiFetch<T>(
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    const message =
-      (body as { message?: string }).message ?? `API Error: ${res.status}`;
-    throw new ApiError(res.status, message);
+    const { message: rawMessage, reason } = body as { message?: unknown; reason?: string };
+    const message = Array.isArray(rawMessage)
+      ? rawMessage.join(', ')
+      : typeof rawMessage === 'string'
+        ? rawMessage
+        : `API Error: ${res.status}`;
+    throw new ApiError(res.status, message, reason);
   }
 
   return res.json();
@@ -149,6 +155,33 @@ export interface ChannelHealth {
   lastCheckedAt: string;
   recentErrors: string[];
   recommendation?: string | null;
+}
+
+// ─── WhatsApp Embedded Signup v5 (S6.1) ───────────────────────────────────
+
+export interface EmbeddedSignupConfig {
+  appId: string;
+  configId: string;
+  graphApiVersion: string;
+  /** state CSRF; se devuelve tal cual en `completeWhatsAppSignup`. */
+  state: string;
+}
+
+export interface CompleteWhatsAppSignupRequest {
+  code: string;
+  phoneNumberId: string;
+  wabaId: string;
+  businessId?: string;
+  state: string;
+  isOnBizApp?: boolean;
+}
+
+export interface CompleteWhatsAppSignupResponse {
+  channelId: string;
+  displayName: string;
+  status: 'pending' | 'connected' | 'error';
+  statusReason: string | null;
+  webhookSubscribed: boolean;
 }
 
 export interface RetryWebhookResponse {
@@ -339,6 +372,19 @@ export const api = {
     }),
   activateMerchant: () =>
     apiFetch<ActivateResponse>('/onboarding/activate', {
+      method: 'POST',
+    }),
+
+  // WhatsApp Embedded Signup v5 (S6.1)
+  getEmbeddedSignupConfig: () =>
+    apiFetch<EmbeddedSignupConfig>('/onboarding/whatsapp/embedded-signup/config'),
+  completeWhatsAppSignup: (body: CompleteWhatsAppSignupRequest) =>
+    apiFetch<CompleteWhatsAppSignupResponse>('/onboarding/whatsapp/complete', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  retryPhoneRegistration: (channelId: string) =>
+    apiFetch<RetryWebhookResponse>(`/onboarding/whatsapp/${channelId}/register-phone`, {
       method: 'POST',
     }),
 

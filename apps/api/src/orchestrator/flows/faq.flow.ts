@@ -48,7 +48,7 @@ export class FaqFlow {
     }
 
     const normalized = this.normalizeText(query);
-    this.logger.debug(`FaqFlow: normalized query="${normalized}"`);
+    this.logger.debug(`FaqFlow: normalized query length=${normalized.length}`);
 
     let bestFaq: Faq | null = null;
     let bestScore = 0;

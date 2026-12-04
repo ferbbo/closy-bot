@@ -117,16 +117,18 @@ export class AuthService {
       this.logger.debug(`Found existing identity for ${email}, merchant: ${merchant.id}`);
     } else {
       // New identity: find or create merchant by email
+      // (`whatsappNumber: email` finds merchants created before the `email` column existed)
       let existingMerchant = await this.prisma.merchant.findFirst({
-        where: { whatsappNumber: email }, // Using whatsappNumber as temporary email field
+        where: { OR: [{ email }, { whatsappNumber: email }] },
       });
 
       if (!existingMerchant) {
-        // Create new merchant
+        // Create new merchant. whatsappNumber is the merchant's phone (set later via PATCH /merchants/me)
         existingMerchant = await this.prisma.merchant.create({
           data: {
             name: name || email,
-            whatsappNumber: email, // TODO: proper email field in future
+            email,
+            whatsappNumber: '',
             apiKey: uuidv4(), // Generate unique API key
             industry: 'retail_general', // PR-15.1: REQ-05 seed default industry
             playbookConfig: GenericPlaybookDefaults as unknown as Prisma.InputJsonValue, // PR-15.1: REQ-05 seed default playbook
@@ -149,6 +151,8 @@ export class AuthService {
 
       this.logger.log(`Linked ${providerName} identity (${email}) to merchant ${merchant.id}`);
     }
+
+    merchant = await this.moveLegacyEmail(merchant);
 
     // Create session
     const session = await this.sessionService.create(merchant.id, metadata);
@@ -174,6 +178,29 @@ export class AuthService {
   async logout(sessionId: string): Promise<void> {
     await this.sessionService.invalidate(sessionId);
     this.logger.debug(`Logged out session ${sessionId}`);
+  }
+
+  /**
+   * Merchants created before the `email` column stored the login email in `whatsappNumber`,
+   * which is the merchant's phone for kitchen tickets, alerts and merchant commands.
+   * Move it to `email` and leave the phone empty so the owner sets the real number.
+   * Best-effort: a failure here never blocks the login.
+   */
+  private async moveLegacyEmail(merchant: Merchant): Promise<Merchant> {
+    if (!merchant.whatsappNumber.includes('@')) return merchant;
+    try {
+      const updated = await this.prisma.merchant.update({
+        where: { id: merchant.id },
+        data: { email: merchant.email ?? merchant.whatsappNumber, whatsappNumber: '' },
+      });
+      this.logger.log(`Moved legacy email out of whatsappNumber for merchant ${merchant.id}`);
+      return updated;
+    } catch (error) {
+      this.logger.warn(
+        `Legacy email migration failed for merchant ${merchant.id}: ${(error as Error).message}`,
+      );
+      return merchant;
+    }
   }
 
   /**

@@ -15,6 +15,9 @@ describe('AC-14, AC-15: MetaOAuthService', () => {
   let service: MetaOAuthService;
 
   const mockPrismaService = {
+    merchant: {
+      findUnique: jest.fn(),
+    },
     channel: {
       findUnique: jest.fn(),
       create: jest.fn(),
@@ -29,6 +32,9 @@ describe('AC-14, AC-15: MetaOAuthService', () => {
     exchangeCodeForToken: jest.fn(),
     fetchWabaInfo: jest.fn(),
     subscribeWebhook: jest.fn(),
+    getEmbeddedSignupConfig: jest.fn(),
+    registerPhoneNumber: jest.fn(),
+    provisionCatalogTemplates: jest.fn(),
   };
 
   // Default: MVP mode (all B2 flags = false)
@@ -69,6 +75,143 @@ describe('AC-14, AC-15: MetaOAuthService', () => {
         result.state,
         expect.stringContaining('/callback'),
       );
+    });
+  });
+
+  describe('S6.1: completeEmbeddedSignup', () => {
+    const input = {
+      code: 'sdk-code',
+      phoneNumberId: 'phone-2',
+      wabaId: 'waba-1',
+      businessId: 'biz-1',
+    };
+
+    beforeEach(() => {
+      mockMetaProvider.exchangeCodeForToken.mockResolvedValue({
+        access_token: 'tok',
+        token_type: 'bearer',
+      });
+      mockMetaProvider.fetchWabaInfo.mockResolvedValue({
+        id: 'waba-1',
+        name: 'WABA',
+        phone_numbers: [
+          { id: 'phone-1', display_phone_number: '+571', verified_name: 'Primero' },
+          { id: 'phone-2', display_phone_number: '+572', verified_name: 'Segundo' },
+        ],
+      });
+      mockMetaProvider.subscribeWebhook.mockResolvedValue({ success: true });
+      mockPrismaService.channel.count.mockResolvedValue(0);
+      mockPrismaService.channel.create.mockResolvedValue({ id: 'ch-1', displayName: 'Segundo' });
+      mockPrismaService.channel.update.mockResolvedValue({});
+    });
+
+    it('uses the session-info phone_number_id (not phone_numbers[0]) and the given WABA', async () => {
+      mockMetaProvider.registerPhoneNumber.mockResolvedValue({ success: true });
+      mockPrismaService.channel.findUnique
+        .mockResolvedValueOnce(null) // idempotency lookup
+        .mockResolvedValueOnce({
+          id: 'ch-1',
+          externalId: 'phone-2',
+          credentials: { accessToken: 'tok' },
+          webhookSubscribed: true,
+        }) // registration
+        .mockResolvedValueOnce({
+          id: 'ch-1',
+          displayName: 'Segundo',
+          status: 'connected',
+          statusReason: null,
+          webhookSubscribed: true,
+        });
+
+      const result = await service.completeEmbeddedSignup('merchant-1', input);
+
+      expect(mockMetaProvider.exchangeCodeForToken).toHaveBeenCalledWith('sdk-code');
+      expect(mockMetaProvider.fetchWabaInfo).toHaveBeenCalledWith('tok', 'waba-1');
+      expect(mockPrismaService.channel.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          externalId: 'phone-2',
+          displayName: 'Segundo',
+          wabaId: 'waba-1',
+          credentials: expect.objectContaining({ phoneNumberId: 'phone-2', businessId: 'biz-1' }),
+        }),
+      });
+      expect(result).toEqual({
+        channelId: 'ch-1',
+        displayName: 'Segundo',
+        status: 'connected',
+        statusReason: null,
+        webhookSubscribed: true,
+        templates: null, // MVP mode: delivery vertical off → no templates
+      });
+      expect(mockMetaProvider.provisionCatalogTemplates).not.toHaveBeenCalled();
+      // T2: register con un PIN de 6 dígitos que se guarda en credentials.
+      const pin = mockMetaProvider.registerPhoneNumber.mock.calls[0][2] as string;
+      expect(mockMetaProvider.registerPhoneNumber).toHaveBeenCalledWith('phone-2', 'tok', pin);
+      expect(pin).toMatch(/^\d{6}$/);
+      expect(mockPrismaService.channel.update).toHaveBeenCalledWith({
+        where: { id: 'ch-1' },
+        data: expect.objectContaining({
+          status: 'connected',
+          credentials: expect.objectContaining({ registrationPin: pin, phoneRegistered: true }),
+        }),
+      });
+    });
+
+    it('T3: provisions catalog templates only for restaurants with the delivery vertical on', async () => {
+      const module: TestingModule = await buildModule({
+        isDeliveryEnabled: true,
+      } as Partial<typeof mockFeatureFlags>);
+      const svc = module.get<MetaOAuthService>(MetaOAuthService);
+      const report = { created: ['pedido_confirmado'], existing: [], failed: [] };
+      mockMetaProvider.registerPhoneNumber.mockResolvedValue({ success: true });
+      mockMetaProvider.provisionCatalogTemplates.mockResolvedValue(report);
+      const registration = {
+        id: 'ch-1',
+        externalId: 'phone-2',
+        credentials: { accessToken: 'tok' },
+        webhookSubscribed: true,
+      };
+      const final = {
+        ...registration,
+        displayName: 'Segundo',
+        status: 'connected',
+        statusReason: null,
+      };
+
+      mockPrismaService.merchant.findUnique.mockResolvedValueOnce({ industry: 'restaurante' });
+      mockPrismaService.channel.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(registration)
+        .mockResolvedValueOnce(final);
+      const result = await svc.completeEmbeddedSignup('merchant-1', input);
+      expect(mockMetaProvider.provisionCatalogTemplates).toHaveBeenCalledWith('waba-1', 'tok');
+      expect(result.templates).toEqual(report);
+
+      mockPrismaService.merchant.findUnique.mockResolvedValueOnce({ industry: 'ropa' });
+      mockPrismaService.channel.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce(registration)
+        .mockResolvedValueOnce(final);
+      const other = await svc.completeEmbeddedSignup('merchant-1', input);
+      expect(other.templates).toBeNull();
+      expect(mockMetaProvider.provisionCatalogTemplates).toHaveBeenCalledTimes(1);
+    });
+
+    it('T2: rejects coexistence (is_on_biz_app) before calling Meta', async () => {
+      await expect(
+        service.completeEmbeddedSignup('merchant-1', { ...input, isOnBizApp: true }),
+      ).rejects.toMatchObject({
+        response: expect.objectContaining({ reason: 'coexistence_not_supported' }),
+      });
+      expect(mockMetaProvider.exchangeCodeForToken).not.toHaveBeenCalled();
+      expect(mockMetaProvider.registerPhoneNumber).not.toHaveBeenCalled();
+    });
+
+    it('rejects a phone_number_id that is not in the WABA', async () => {
+      await expect(
+        service.completeEmbeddedSignup('merchant-1', { ...input, phoneNumberId: 'nope' }),
+      ).rejects.toThrow('phone_number_id nope not found in WABA waba-1');
+      expect(mockPrismaService.channel.create).not.toHaveBeenCalled();
     });
   });
 

@@ -135,7 +135,8 @@ export class AuthController {
       merchant: {
         id: merchant.id,
         name: merchant.name,
-        email: merchant.whatsappNumber, // TODO: proper email field
+        email:
+          merchant.email ?? (merchant.whatsappNumber.includes('@') ? merchant.whatsappNumber : ''),
         status: merchant.status,
       },
     };
