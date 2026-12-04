@@ -1,6 +1,6 @@
 # Plantillas del catálogo vs. Template Library de Meta
 
-> S6.1-T3 · 2026-12-03 · **Estado: PENDIENTE.** No se pudo leer el catálogo de la Template Library, así que **no se reemplazó ninguna plantilla**. Las 10 plantillas de `messaging/whatsapp-templates.catalog.ts` siguen siendo propias (UTILITY, `es`, parámetros con nombre) y el alta las crea tal cual.
+> S6.1-T3 · 2026-12-03 · **Estado: PENDIENTE hasta el alta del primer cliente** (decisión del owner, 2026-12-04: Closy no tiene WABA propia para consultar la librería; se hace con la WABA del primer restaurante, ver `ALTA-CLIENTE.md` Paso 5.1). No se pudo leer el catálogo de la Template Library, así que **no se reemplazó ninguna plantilla**. Las 10 plantillas de `messaging/whatsapp-templates.catalog.ts` siguen siendo propias (UTILITY, `es`, parámetros con nombre) y el alta las crea tal cual.
 
 ## Por qué está pendiente
 
@@ -60,14 +60,13 @@ El Meta Sandbox ya acepta `library_template_name` en `POST /message_templates` (
 
 ## Cómo completar el mapeo
 
-1. Elegir la WABA desde la que se va a consultar (una WABA real de Closy, no la de prueba).
-2. Listar en español, solo UTILITY, por tema:
-   ```bash
-   curl -G "https://graph.facebook.com/$WHATSAPP_API_VERSION/message_template_library" \
-     -H "Authorization: Bearer $TOKEN" \
-     --data-urlencode "language=es" --data-urlencode "topic=ORDER_MANAGEMENT"
-   # repetir con topic=PAYMENTS
-   ```
-   (o el MCP de WhatsApp Business: `whatsapp_biz_template_library` con `language: "es"`, `category: ["UTILITY"]`, `waba_id`).
-3. Llenar la tabla: `library_template_name`, cuerpo, `body_params`/`body_param_types`, botones y el orden de nuestros parámetros.
-4. Reemplazar solo las que tengan equivalente semántico, después de resolver el punto 1 de la sección anterior.
+En el alta del primer restaurante, con su WABA conectada: el procedimiento está en `ALTA-CLIENTE.md` Paso 5.1 (WhatsApp Manager del cliente o MCP de WhatsApp Business con acceso de socio; sin copiar su token a la terminal). Referencia de la API, por si se hace con un token de servidor:
+
+```bash
+curl -G "https://graph.facebook.com/$WHATSAPP_API_VERSION/message_template_library" \
+  -H "Authorization: Bearer $TOKEN" \
+  --data-urlencode "language=es" --data-urlencode "topic=ORDER_MANAGEMENT"
+# repetir con topic=PAYMENTS
+```
+
+Después: llenar la tabla (`library_template_name`, cuerpo, `body_params`/`body_param_types`, botones, orden de nuestros parámetros) y reemplazar solo las que tengan equivalente semántico, en un PR aparte que resuelva el punto 1 de la sección anterior.

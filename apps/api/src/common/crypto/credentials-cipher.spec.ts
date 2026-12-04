@@ -81,6 +81,18 @@ describe('CredentialsCipher (B5)', () => {
     expect(rotated.needsReencryption(rotated.encryptSecrets(creds))).toBe(false);
   });
 
+  it('S6.1: cifra el PIN de registro del número (registrationPin) y deja phoneRegistered en claro', () => {
+    const cipher = CredentialsCipher.fromEnv({ CHANNEL_CREDENTIALS_KEY: keyB64() });
+    const enc = cipher.encryptSecrets({
+      ...creds,
+      registrationPin: '123456',
+      phoneRegistered: true,
+    });
+    expect(String(enc.registrationPin).startsWith(ENCRYPTED_PREFIX)).toBe(true);
+    expect(enc.phoneRegistered).toBe(true);
+    expect(cipher.decryptSecrets(enc)).toMatchObject({ registrationPin: '123456' });
+  });
+
   it('isEncryptedValue', () => {
     expect(isEncryptedValue('enc:v1:abc')).toBe(true);
     expect(isEncryptedValue('EAAG')).toBe(false);

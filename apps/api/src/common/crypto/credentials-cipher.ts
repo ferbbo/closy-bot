@@ -5,7 +5,8 @@ import { createCipheriv, createDecipheriv, randomBytes } from 'crypto';
  *
  * - AES-256-GCM, IV aleatorio de 12 bytes, tag de 16 bytes, AAD fija.
  * - Formato de un valor cifrado: `enc:v1:<base64(iv | tag | ciphertext)>`.
- * - Solo se cifran los campos secretos (claves que contienen token/secret/password). Los
+ * - Solo se cifran los campos secretos (claves que contienen token/secret/password o terminan en
+ *   `pin`, como `registrationPin`). Los
  *   identificadores (`phoneNumberId`, `wabaId`, `businessAccountId`) quedan en claro porque se
  *   usan en filtros JSON (`template-webhook.handler`) y no dan acceso por sí solos.
  * - Lectura tolerante: un valor sin prefijo `enc:v1:` se devuelve tal cual (filas legacy en claro
@@ -16,7 +17,8 @@ export const ENCRYPTED_PREFIX = 'enc:v1:';
 const AAD = Buffer.from('closy:channel-credentials:v1');
 const IV_BYTES = 12;
 const TAG_BYTES = 16;
-const SECRET_KEY_RE = /(token|secret|password)/i;
+// `pin$`: PIN de verificación en dos pasos del número (`registrationPin`, S6.1).
+const SECRET_KEY_RE = /(token|secret|password|pin$)/i;
 
 export class CredentialsKeyError extends Error {}
 
