@@ -39,7 +39,7 @@ export class CatalogService {
     limit = 20,
   ): Promise<ProductWithVariants[]> {
     this.logger.log(
-      `Searching products for merchant ${merchantId} with query: "${query}" (FTS: ${this.ftsEnabled})`,
+      `Searching products for merchant ${merchantId} (queryLength: ${query.length}, FTS: ${this.ftsEnabled})`,
     );
 
     // PR-03.5.2: Conditional delegation based on feature flag

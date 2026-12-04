@@ -19,7 +19,7 @@
 | Imágenes de productos | **Cloudflare R2** |
 | Login del dashboard | **Google** y **Microsoft** (OIDC) |
 | Activación de la vertical | `FEATURES_MODE=full` + `DELIVERY_ENABLED=true`. Solo afecta a comercios con `industry = restaurante` |
-| Antes del primer cliente | Resolver los **bloqueantes P0 de la §2** (B1 pendiente; B2 y B3 resueltos en #160) |
+| Antes del primer cliente | Resolver los **bloqueantes P0 de la §2** (B1 pendiente en #161; B2 y B3 resueltos en #160) y generar `CHANNEL_CREDENTIALS_KEY` (B5). B4 y B5 ya están resueltos en el código |
 
 Orden de ejecución: §2 bloqueantes → §3 proveedores → §4 variables → §5 paso a paso → §6 configuración mínima → §8 operación. El escalado (§7) se aplica cuando se cruzan los umbrales.
 
@@ -78,8 +78,8 @@ Encontrados al revisar el código para este documento. Los **P0** impiden atende
 | B1 | **P0** | `apps/api/Dockerfile` termina en `CMD ["pnpm","dev"]` (modo desarrollo, `nest start --watch`), con `EXPOSE 4000` mientras la app escucha en `PORT=3000`. El del dashboard corre `dev:dashboard`. | Producción en modo watch, sin build, más memoria y arranques lentos; puerto mal declarado | Dockerfile de producción: `pnpm install --frozen-lockfile` → `pnpm db:generate` → `pnpm --filter @closy-bot/api build` → imagen final con `node dist/main`, `ENV NODE_ENV=production`, `EXPOSE 3000`. Dashboard: desplegar en Vercel (no usa Dockerfile) |
 | B2 | **P0 · resuelto en #160** | `merchant.whatsappNumber` guardaba el **email** del dueño en los comercios creados por login Google/Microsoft (`auth.service.ts`: `whatsappNumber: email // TODO`). Ese mismo campo se usa para: enviar la comanda (`whatsapp-kitchen.sink.ts`), enviar `alerta_operacion` (`business-messenger.service.ts`) y reconocer al encargado (`conversation.orchestrator.ts`). No hay endpoint para cambiarlo (`UpdateMerchantDto` solo acepta `name` e `industry`). | Ningún restaurante real recibía comandas ni alertas, y sus comandos (`preparando`, `agotado`…) se trataban como mensajes de cliente. También afectaba los avisos legacy al comercio (handoff, pagos, tickets) | **Resuelto:** columna `merchants.email` (aditiva), el login ya no escribe en `whatsappNumber`, migración automática en el siguiente login y `PATCH /merchants/me { whatsappNumber }` (ver `ALTA-CLIENTE.md` paso 3) |
 | B3 | **P0 · resuelto en #160** | El reconocimiento del encargado comparaba exacto `input.from === merchant.whatsappNumber`. Meta envía `from` sin "+" (ej. `573001234567`). | Si el número se guardaba con "+", el encargado no se reconocía | **Resuelto:** `isSamePhone` compara solo dígitos en el orquestador, el desvío de ráfagas y el reenvío de mensajes; `PATCH /merchants/me` guarda solo dígitos |
-| B4 | **P1** | `WHATSAPP_API_VERSION=v18.0` (default en código y `.env.example`). | Meta retira versiones de Graph API con el tiempo **(verificar la versión vigente y el calendario de retiro en developers.facebook.com)** | Subir a la versión vigente y correr la suite e2e + prueba de humo con Closy-bot-qa |
-| B5 | **P1** | `channels.credentials` guarda el token de cada cliente **sin cifrar** (`schema.prisma`: `TODO: encrypt in future`). | Un volcado de la BD expone los tokens de todos los clientes | Cifrado a nivel de aplicación (AES-GCM con clave en secreto de Fly) o pgsodium/Vault de Supabase. Mientras tanto: acceso a la BD restringido, backups cifrados |
+| B4 | **P0 · resuelto** | `WHATSAPP_API_VERSION` era `v18.0`, que Meta **retiró el 26-ene-2026** (changelog de Graph API). | Todas las llamadas a Graph API (mensajes, media, plantillas, Embedded Signup) habrían fallado | **Resuelto:** default `v27.0` (vigente desde el 4-nov-2026) en una sola constante (`common/config/whatsapp-api.config.ts`) usada por env.validation, outbound, media, Embedded Signup, health y `register-whatsapp-templates`. Revisado el changelog v24–v27 + WhatsApp: sin cambios incompatibles para lo que usamos. Para subirla después: solo `WHATSAPP_API_VERSION` + suite + prueba de humo |
+| B5 | **P1 · resuelto** | `channels.credentials` guardaba el token de cada cliente **sin cifrar**. | Un volcado de la BD exponía los tokens de todos los clientes | **Resuelto:** AES-256-GCM a nivel de aplicación (`CredentialsCipher` + middleware Prisma de `Channel`). Se cifran los campos secretos (`accessToken`, `appSecret`, …); los ids (`phoneNumberId`, `wabaId`) quedan en claro para los filtros. `CHANNEL_CREDENTIALS_KEY` es **obligatoria** con `NODE_ENV=production` (la app no arranca sin ella). Filas antiguas: `scripts/encrypt-channel-credentials.ts --apply`. Rotación: §4.1 |
 | B6 | **P1** | `docs/architecture/deployment-strategy.md` describe políticas **RLS**, pero el código no fija `app.current_tenant` (0 referencias). | Activar ese script de RLS tal cual bloquearía consultas si la app se conecta con un rol sin `BYPASSRLS`, o no protegería nada si se conecta como dueño | **No ejecutar** el script de RLS en esta etapa. El aislamiento hoy es por `merchantId` en cada consulta (cubierto por tests). Si se quiere RLS, es un proyecto aparte |
 | B7 | P2 | La API key del comercio (para `POST /api/catalog/import-file`) no se expone en ningún endpoint. | El operador tiene que leerla de la BD | Endpoint autenticado para verla/rotarla desde el dashboard |
 | B8 | P2 | El comentario de `.env.example` dice "use dev/full ONLY in non-production", pero la vertical **requiere** `FEATURES_MODE=full` (o `dev`). | Confusión al configurar | Usar `FEATURES_MODE=full` con todos los flags B2 en `false` salvo `DELIVERY_ENABLED=true`. Actualizar el comentario |
@@ -87,7 +87,7 @@ Encontrados al revisar el código para este documento. Los **P0** impiden atende
 
 | B10 | P2 | No hay endpoints de administración: la configuración del comercio (`PATCH /merchants/me/config`, `/merchants/me/playbook`, `POST /onboarding/activate`) solo acepta la cookie de sesión **del propio comercio**, y la vertical no tiene pantallas en el dashboard. | En el alta, el operador debe usar la cookie de la sesión del restaurante (ver `ALTA-CLIENTE.md`); no escala más allá de pocos clientes | Endpoints de operador con rol propio (actuar sobre un `merchantId`) o pantallas de configuración de domicilios en el dashboard |
 
-Dueño sugerido: B1 antes del piloto; B4–B6 antes del segundo cliente; B7–B10 en la fase de crecimiento.
+Dueño sugerido: B1 antes del piloto (B4 y B5 ya resueltos desde el primer cliente); B6 antes del segundo cliente; B7–B10 en la fase de crecimiento.
 
 ---
 
@@ -221,10 +221,12 @@ Todas están declaradas en `apps/api/src/common/config/env.validation.ts`. 🔒 
 | 🔒 `GROQ_API_KEY` | key de producción | |
 | `LLM_ENABLED` y flags `LLM_*` | según el bot legacy | no afectan a la vertical |
 | `WHATSAPP_API_URL` | `https://graph.facebook.com` | |
-| `WHATSAPP_API_VERSION` | versión vigente (B4) | |
+| `WHATSAPP_API_VERSION` | `v27.0` (default del código, B4) | dejarla vacía usa el default; subirla solo tras revisar el changelog |
 | `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID` | **vacías** | multi-cliente: los tokens viven en `channels` |
 | 🔒 `WHATSAPP_WEBHOOK_VERIFY_TOKEN` | aleatorio largo | igual al configurado en Meta |
 | 🔒 `WHATSAPP_APP_SECRET` | App Secret de Meta | sin él, la firma del webhook **no se valida** (el guard solo avisa) |
+| 🔒 `CHANNEL_CREDENTIALS_KEY` | `openssl rand -base64 32` | **obligatoria** (B5): cifra los tokens de cada cliente. Guardar también en el gestor de contraseñas de la empresa: si se pierde, hay que reconectar cada WhatsApp |
+| 🔒 `CHANNEL_CREDENTIALS_KEY_PREVIOUS` | vacía | solo durante una rotación (§4.1) |
 | `WHATSAPP_SANDBOX` | `false` | nunca `true` en producción |
 | `META_APP_ID` | ID de la app | |
 | 🔒 `META_APP_SECRET` | App Secret (mismo que arriba) | |
@@ -241,7 +243,12 @@ Todas están declaradas en `apps/api/src/common/config/env.validation.ts`. 🔒 
 | `MESSAGE_HISTORY_DAYS` | `30` | retención (PII mínima) |
 | 🔒 `R2_*` | §3.7 | opcional |
 
-Checklist: el arranque falla si falta `DATABASE_URL` o `DASHBOARD_URL` (Joi). Revisar `fly logs` tras cada cambio de secretos (Fly reinicia la máquina).
+Checklist: el arranque falla si falta `DATABASE_URL`, `DASHBOARD_URL` o (con `NODE_ENV=production`) `CHANNEL_CREDENTIALS_KEY` (Joi). Revisar `fly logs` tras cada cambio de secretos (Fly reinicia la máquina).
+
+### 4.1 Rotación de `CHANNEL_CREDENTIALS_KEY` (B5)
+1. `fly secrets set CHANNEL_CREDENTIALS_KEY_PREVIOUS=<actual> CHANNEL_CREDENTIALS_KEY=$(openssl rand -base64 32)` (la app lee con ambas y escribe con la nueva).
+2. `DATABASE_URL=<directa> CHANNEL_CREDENTIALS_KEY=<nueva> CHANNEL_CREDENTIALS_KEY_PREVIOUS=<anterior> npx tsx scripts/encrypt-channel-credentials.ts` (dry-run) y luego con `--apply`.
+3. Repetir el dry-run: debe decir `0 con secretos por cifrar`. Entonces `fly secrets unset CHANNEL_CREDENTIALS_KEY_PREVIOUS`.
 
 ---
 
@@ -254,8 +261,8 @@ Checklist: el arranque falla si falta `DATABASE_URL` o `DASHBOARD_URL` (Joi). Re
 
 ### Fase 1 — Código listo para producción
 1. Mergear #137 a `dev` (revisión humana; revisar D-041 y D-016) y luego a `main` según el flujo del repo.
-2. Resolver **B1** (§2) en un PR propio. B2 y B3 ya están resueltos (#160).
-3. Subir `WHATSAPP_API_VERSION` (B4) y correr la suite completa.
+2. Resolver **B1** (§2): mergear #161 tras `docker build`. B2 y B3 ya están resueltos (#160); B4 (Graph API v27.0) y B5 (cifrado de credenciales) también.
+3. Generar `CHANNEL_CREDENTIALS_KEY` y guardarla en Fly y en el gestor de contraseñas (§4). Si la BD ya tiene canales de pruebas, correr `scripts/encrypt-channel-credentials.ts --apply` una vez.
 4. CI recomendado (no existe en el repo): GitHub Actions con `tsc --noEmit`, `pnpm lint`, unit, e2e contra Postgres de servicio y `FEATURES_MODE=mvp` e2e; deploy a Fly solo desde `main`.
 
 ### Fase 2 — Infraestructura
@@ -433,7 +440,8 @@ active ──(baja)──► paused + canal desactivado + WABA desvinculado + re
 ## 10. Checklist de salida a producción
 
 - [ ] B1 Dockerfile de producción (B2 y B3 resueltos en #160)
-- [ ] Versión de Graph API actualizada (B4)
+- [x] Versión de Graph API vigente: v27.0 por defecto (B4, resuelto en el código)
+- [ ] `CHANNEL_CREDENTIALS_KEY` generada, cargada en Fly y guardada en el gestor de contraseñas (B5); la app no arranca en producción sin ella
 - [ ] Verificación del negocio de Closy + App Review / Tech Provider aprobados; app en modo Live
 - [ ] Supabase Pro en la región elegida; backups activos
 - [ ] Fly con `fly.toml` de §3.4, secretos de §4, health checks en verde

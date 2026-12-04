@@ -4,6 +4,7 @@ import {
   provisionWhatsAppTemplates,
   TemplateProvisionReport,
 } from '../../verticals/delivery/messaging/whatsapp-template-provisioner';
+import { whatsappApiUrl, whatsappApiVersion } from '../../common/config/whatsapp-api.config';
 
 interface MetaDebugTokenScope {
   scope: string;
@@ -34,8 +35,8 @@ export class MetaEmbeddedSignupProvider {
     private readonly appSecret: string,
     private readonly configId: string,
   ) {
-    this.metaApiUrl = process.env.WHATSAPP_API_URL || 'https://graph.facebook.com';
-    this.metaApiVersion = process.env.WHATSAPP_API_VERSION || 'v18.0';
+    this.metaApiUrl = whatsappApiUrl();
+    this.metaApiVersion = whatsappApiVersion();
   }
 
   /**

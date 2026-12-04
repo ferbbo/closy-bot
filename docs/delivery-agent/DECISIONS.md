@@ -232,3 +232,24 @@
 - ⚠️ Cambio aditivo de schema: `merchants.email` (nullable, indexado). El login escribe ahí y deja `whatsappNumber = ''`; los comercios antiguos se migran en su siguiente login (best-effort, nunca bloquea el login) o con un `UPDATE` documentado en `PRODUCCION.md` fase 3. `GET /auth/me` devuelve el email desde `email`.
 - ⚠️ DTO legacy `UpdateMerchantDto` suma `whatsappNumber` (opcional): `PATCH /merchants/me` lo valida y lo guarda solo con dígitos; `GET/PATCH /merchants/me` lo devuelven (campo nuevo, aditivo). Es un arreglo del MVP (comandos del comercio), no B2: sin feature flag.
 - `isSamePhone` (solo dígitos, nunca un email) reemplaza la comparación exacta en el orquestador, el desvío de ráfagas y el reenvío de mensajes (B3). La comanda y `alerta_operacion` no se envían si el número no es un teléfono.
+
+### D-061 · Deuda técnica cerrada (duplicados, PII en logs, spec de confirm.tools) · Tier 1 · post-release · 2026-11-29
+- `formatCop`: una sola implementación en `cart.presenter`; `menu.presenter` la re-exporta (sin cambio de API para sus importadores ni para el spec).
+- `paymentInstructions`: `agent/tools/payment-instructions.ts`, lo usan `consultar_negocio` y `fijar_pago` (mismo criterio literal de la BD, RN-00).
+- `PaymentTools` usa `CheckoutDraftStore` (`get` + `patch`) en vez de su helper propio. Diferencia aceptada: `get` exige `cartId` en el draft; `fijar_entrega` siempre lo fija antes, y si faltara se usa el id del carrito activo (igual que antes).
+- PII: los logs legacy de búsqueda/carrito/FAQ/intent/outbox registran longitudes en vez del texto del cliente (CatalogService, ProductRepository, cart/faq/search-catalog flows, IntentRouter, OutboxService). El spec del outbox que exigía un preview del texto en DEBUG se endureció: ahora exige que no aparezca.
+- `confirm.tools.spec.ts`: unit dedicado (27 casos, 16 de las herramientas y 11 de `isAffirmative`) además del e2e `delivery-checkout`.
+
+### D-062 · Graph API v27.0 por defecto (B4) · ⚠️ Tier 2 · post-release · 2026-11-29
+- Meta retiró v18.0 el 26-ene-2026 (changelog oficial de Graph API, consultado vía MCP de Meta). La vigente es v27.0 (4-nov-2026); v25.0 tiene fecha de retiro 29-jul-2028 y v26/v27 aún "TBD".
+- Revisados los changelogs de Graph API v26/v27 y de WhatsApp (v24+: el webhook de estados ya no trae `conversation` salvo FEP): nada afecta a `POST /messages`, media, plantillas, `subscribed_apps` ni el OAuth de Embedded Signup. El código no lee `status.conversation`.
+- `DEFAULT_WHATSAPP_API_VERSION` en `common/config/whatsapp-api.config.ts` es la fuente única; `ChannelHealthService` tenía `https://graph.facebook.com/v18.0` fijo y ahora usa URL + versión configurables (el Meta Sandbox también la cubre). Joi valida el formato `vN.N`.
+- ⚠️ Revisión humana: correr la prueba de humo con Closy-bot-qa (DEMO.md §2) antes del primer cliente; los e2e solo validan contra el Meta Sandbox.
+
+### D-063 · Cifrado de `channels.credentials` (B5) · ⚠️ Tier 2 · post-release · 2026-11-29
+- AES-256-GCM a nivel de aplicación con un middleware Prisma del modelo `Channel` (mismo patrón que `product.middleware`): transparente para onboarding, outbox, health, media y delivery, sin tocar sus servicios.
+- Se cifran solo los campos secretos (`/token|secret|password/i`, p. ej. `accessToken`, `appSecret`) con formato `enc:v1:base64(iv|tag|ct)`. Los ids (`phoneNumberId`, `wabaId`, `businessAccountId`) quedan en claro porque `template-webhook.handler` filtra por ellos con rutas JSON y no dan acceso por sí solos.
+- Sin cambio de schema (solo el comentario del campo). Lectura tolerante: las filas en claro siguen funcionando; `scripts/encrypt-channel-credentials.ts` (dry-run / `--apply`, idempotente) las cifra y re-cifra al rotar.
+- ⚠️ Variables nuevas: `CHANNEL_CREDENTIALS_KEY` (obligatoria con `NODE_ENV=production`, 32 bytes base64/hex) y `CHANNEL_CREDENTIALS_KEY_PREVIOUS` (solo descifra, para rotar). En `.env.example` van comentadas para que el `sed` de los e2e no las rellene con un valor inválido. En dev/test sin clave, se escribe en claro.
+- ⚠️ Riesgo operativo: perder la clave obliga a reconectar el WhatsApp de cada cliente. PRODUCCION §4 pide guardarla también en el gestor de contraseñas.
+- `register-whatsapp-templates` acepta `MERCHANT_ID` (+ `DATABASE_URL`, `CHANNEL_CREDENTIALS_KEY`) y descifra el token en memoria; ALTA-CLIENTE paso 5 ya no hace `SELECT credentials->>'accessToken'`.

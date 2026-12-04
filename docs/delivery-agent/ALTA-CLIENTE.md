@@ -110,10 +110,12 @@ Con el restaurante presente (necesita su Facebook y recibir un código en el nú
    5. Acepta los permisos para Closy y pulsa **Finalizar** (cerrar con la X en la última pantalla no entrega el código y el alta no se completa).
 3. El dashboard envía el código y los IDs del session info a `POST /onboarding/whatsapp/complete`. El backend (`meta-oauth.service.ts`), en orden:
    1. canjea el código por el token del negocio;
-   2. crea o actualiza el canal en `channels` con el token, `phoneNumberId`, `wabaId` y `businessId`;
+   2. crea o actualiza el canal en `channels` con el token (**cifrado** con `CHANNEL_CREDENTIALS_KEY`, B5), `phoneNumberId`, `wabaId` y `businessId`;
    3. suscribe la WABA al webhook (`subscribed_apps`);
    4. **registra el número** en Cloud API (`POST /{phone_number_id}/register`) con un PIN de 6 dígitos aleatorio, que queda en `channels.credentials.registrationPin` (es el PIN de verificación en dos pasos del número: no se comparte ni se imprime);
    5. crea las 10 plantillas utility (Paso 5).
+
+   No hay nada que configurar por cliente para el cifrado ni para la versión de Graph API (B4).
 4. Verificar:
    ```bash
    curl "$API/channels" -H "Cookie: session_id=$SID"
@@ -132,16 +134,15 @@ Errores comunes: ver `docs/setup/meta-embedded-signup.md` §8 (state 403, códig
 Las notificaciones iniciadas por el negocio (confirmación, estados, pago, comanda, alertas) **solo** salen como plantillas aprobadas (RN-15, RN-31). Se registran por WABA.
 
 1. El alta del Paso 4 crea las 10 plantillas del catálogo (`messaging/whatsapp-templates.catalog.ts`) en la WABA del restaurante, si la vertical está activa (`FEATURES_MODE` ≠ `mvp`, `DELIVERY_ENABLED=true`) y el comercio tiene industria `restaurante` (Paso 2). Es idempotente: las que ya existen en ese idioma no se vuelven a crear. La respuesta de `POST /onboarding/whatsapp/complete` trae `templates: { created, existing, failed }`.
-2. Si alguna quedó en `failed`, o la WABA se conectó antes de S6.1, el operador puede repetir con el script, que usa el mismo catálogo y la misma lógica idempotente:
+2. Si alguna quedó en `failed`, o la WABA se conectó antes de S6.1, el operador repite con el script, que usa el mismo catálogo y la misma lógica idempotente. Se corre en la terminal del operador, con acceso de solo lectura a la BD y la clave de cifrado (B5): el script lee el WABA y el token del canal activo del comercio y los **descifra en memoria**, así que el token nunca pasa por la terminal (en la BD está cifrado, `enc:v1:…`, y un `SELECT` ya no sirve).
    ```bash
-   export WABA_ID=$(psql "$DIRECT_DB_URL" -Atc \
-     "SELECT waba_id FROM channels WHERE merchant_id='<merchant_id>' AND type='WHATSAPP' AND is_active LIMIT 1")
-   export WHATSAPP_ACCESS_TOKEN=$(psql "$DIRECT_DB_URL" -Atc \
-     "SELECT credentials->>'accessToken' FROM channels WHERE merchant_id='<merchant_id>' AND type='WHATSAPP' AND is_active LIMIT 1")
-   export WHATSAPP_API_VERSION=<versión vigente>
-   pnpm tsx scripts/register-whatsapp-templates.ts            # dry-run: imprime las 10
+   export DATABASE_URL="$DIRECT_DB_URL"
+   export CHANNEL_CREDENTIALS_KEY=<desde el gestor de contraseñas>   # la misma de Fly
+   export MERCHANT_ID=<merchant_id>
+   # WHATSAPP_API_VERSION es opcional: el default del código es v27.0 (B4)
+   pnpm tsx scripts/register-whatsapp-templates.ts            # dry-run: imprime las 10 y el WABA
    pnpm tsx scripts/register-whatsapp-templates.ts --apply    # crea las que falten (OK / EXISTS / FAIL)
-   unset WHATSAPP_ACCESS_TOKEN
+   unset CHANNEL_CREDENTIALS_KEY
    ```
 3. Esperar la aprobación (WhatsApp Manager → Plantillas). Los webhooks `message_template_status_update` actualizan `whatsapp_template_states`:
    ```sql
@@ -151,7 +152,18 @@ Las notificaciones iniciadas por el negocio (confirmación, estados, pago, coman
    Las 10 deben quedar `APPROVED` + `UTILITY`: `pedido_confirmado`, `pago_pendiente`, `pago_confirmado`, `pedido_en_preparacion`, `pedido_en_camino`, `pedido_entregado`, `pedido_cancelado`, `seguimiento_atencion`, `comanda_nuevo_pedido`, `alerta_operacion`.
 4. Si alguna queda rechazada o en MARKETING: no se usa (el sistema cae a texto libre si la ventana de 24 h está abierta, si no la omite y avisa al encargado). Ajustar el texto en `messaging/whatsapp-templates.catalog.ts` (el lint de tests bloquea palabras promocionales) y volver a correr el script.
 
-Template Library de Meta: el mapeo de nuestras plantillas con la librería está en [`TEMPLATES-LIBRARY.md`](./TEMPLATES-LIBRARY.md). Hoy **no** se usa ninguna plantilla de la librería (mapeo pendiente).
+### 5.1 Revisar la Template Library de Meta con la WABA del cliente (pendiente hasta la primera alta)
+
+Closy no tiene una WABA propia para consultar la Template Library (decisión del owner, 2026-12-04), así que el mapeo de [`TEMPLATES-LIBRARY.md`](./TEMPLATES-LIBRARY.md) se completa **en el alta del primer restaurante**, con su WABA ya conectada (Paso 4). Mientras tanto, el alta crea las 10 plantillas propias del catálogo (punto 1) y no se usa ninguna de la librería.
+
+En la **primera** alta (en las siguientes, solo si Meta cambió la librería):
+
+1. Listar la librería en español, solo UTILITY, sin copiar el token del cliente a la terminal. Cualquiera de estas opciones:
+   - El restaurante (o el operador con acceso a su Business Manager): WhatsApp Manager → *Plantillas* → *Crear plantilla* → *Explorar la biblioteca de plantillas de WhatsApp*, filtrando idioma español y los temas *Gestión de pedidos* y *Pagos*.
+   - Si el restaurante dio acceso de socio a Closy: Claude + MCP de WhatsApp Business, herramienta `whatsapp_biz_template_library` con `waba_id` del restaurante, `language: "es"` y `category: ["UTILITY"]`.
+2. Para cada fila de la tabla de `TEMPLATES-LIBRARY.md`, anotar el `library_template_name`, el cuerpo **literal**, los parámetros (`{{1}}`… con su tipo: `TEXT`, `AMOUNT`, `DATE`…), los botones y si es `pre_approved`. Marcar "sin equivalente" donde no haya uno con el mismo sentido (las dos plantillas del encargado probablemente no lo tienen).
+3. **No** cambiar las plantillas en la WABA del cliente durante el alta. El reemplazo es un cambio de código (parámetros posicionales en el envío, ver `TEMPLATES-LIBRARY.md` §"Qué implica reemplazar") que se hace una vez para todos los clientes, en un PR aparte.
+4. Commitear el mapeo actualizado en `TEMPLATES-LIBRARY.md` (sin IDs ni datos del cliente) y avisar al owner para decidir el reemplazo.
 
 Alternativa: si el restaurante dio acceso de socio a Closy sobre su WABA, el operador puede crear y revisar las plantillas con Claude + MCP de WhatsApp Business. Mismo contenido, sin copiar tokens.
 
@@ -382,6 +394,7 @@ Los cambios en la BD se reflejan en el siguiente mensaje: un resumen hecho antes
 - [ ] Paso 3 número del encargado configurado (`GET /merchants/me` lo muestra)
 - [ ] Paso 4 canal `connected`, webhook suscrito y número registrado (`credentials.phoneRegistered = true`)
 - [ ] Paso 5 las 10 plantillas `APPROVED` + `UTILITY`
+- [ ] Paso 5.1 (solo la primera alta) mapeo de la Template Library completado en `TEMPLATES-LIBRARY.md`
 - [ ] Paso 6 catálogo importado y revisado
 - [ ] Paso 7 configuración comercial completa + FAQ
 - [ ] Paso 8 todas las pruebas en verde y pedidos de prueba cancelados

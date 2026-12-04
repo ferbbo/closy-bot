@@ -31,7 +31,9 @@ export class CartFlow {
     productQuery: string,
     fullText?: string,
   ): Promise<string> {
-    this.logger.log(`Adding to cart for customer ${customerId}: "${productQuery}"`);
+    this.logger.log(
+      `Adding to cart for customer ${customerId} (queryLength: ${productQuery.length})`,
+    );
 
     // Extract quantity from message (e.g., "quiero 2 camisas", "agregar 5", default 1)
     const quantityMatch = fullText?.match(/\b(\d+)\b/);
@@ -153,7 +155,9 @@ export class CartFlow {
     merchantId: string,
     productQuery: string,
   ): Promise<string> {
-    this.logger.log(`Removing from cart for customer ${customerId}: "${productQuery}"`);
+    this.logger.log(
+      `Removing from cart for customer ${customerId} (queryLength: ${productQuery.length})`,
+    );
 
     try {
       const cart = await this.cartService.createOrGetActiveCart(customerId, merchantId);
@@ -217,7 +221,7 @@ export class CartFlow {
     quantity: number,
   ): Promise<string> {
     this.logger.log(
-      `Updating cart quantity for customer ${customerId}: "${productQuery}" -> ${quantity}`,
+      `Updating cart quantity for customer ${customerId} (queryLength: ${productQuery.length}) -> ${quantity}`,
     );
 
     try {

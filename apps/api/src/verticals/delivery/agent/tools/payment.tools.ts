@@ -1,8 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../../persistence/prisma/prisma.service';
 import { CartRepository } from '../../../../persistence/repositories/cart.repository';
+import { CheckoutDraftStore } from '../../checkout/checkout-draft.store';
 import { CartPresenter } from '../../presenters/cart.presenter';
+import { paymentInstructions } from './payment-instructions';
 import type {
   CheckoutDraft,
   DeliveryTurnContext,
@@ -53,24 +54,6 @@ export function parseCashAmount(input: unknown): number | null {
 }
 
 /**
- * Instrucciones de pago LITERALES de `MerchantConfig.paymentMethods` (RN-00), mismo criterio que
- * `consultar_negocio` (business-info.tool.ts): `instructions` → `bankInfo` unido con " · " →
- * `paymentLinkUrl`. Duplicado mínimo: ese helper no se exporta y el archivo no es de este track.
- */
-function paymentInstructions(pm: Record<string, unknown>): string | null {
-  const direct = str(pm.instructions);
-  if (direct) return direct;
-  const bank = asRecord(pm.bankInfo);
-  if (bank) {
-    const parts = ['bankName', 'accountType', 'accountNumber', 'accountHolder']
-      .map((k) => str(bank[k]))
-      .filter((v): v is string => v !== null);
-    if (parts.length > 0) return parts.join(' · ');
-  }
-  return str(pm.paymentLinkUrl);
-}
-
-/**
  * Herramienta `fijar_pago({metodo, pagaCon?})` (S3.2-T2, AC-13, RN-13).
  *
  * - Valida el método contra `MerchantConfig.paymentMethods` leído en el turno (RN-00).
@@ -108,6 +91,7 @@ export class PaymentTools {
     private readonly prisma: PrismaService,
     private readonly cartRepository: CartRepository,
     private readonly presenter: CartPresenter,
+    private readonly drafts: CheckoutDraftStore,
   ) {}
 
   handlers(): Record<string, ToolHandler> {
@@ -136,7 +120,7 @@ export class PaymentTools {
     if (!cart || cart.items.length === 0) return { ok: false, error: 'EMPTY_CART' };
     const subtotal = this.presenter.toView(cart).subtotal;
 
-    const draft = await this.readDraft(ctx.conversationId);
+    const draft = await this.drafts.get(ctx.conversationId);
     const total = this.computeTotal(subtotal, draft);
 
     let cashChangeFor: number | null = null;
@@ -151,8 +135,7 @@ export class PaymentTools {
       cashChangeFor = amount;
     }
 
-    await this.writeDraft(ctx.conversationId, {
-      ...draft,
+    await this.drafts.patch(ctx.conversationId, {
       cartId: draft?.cartId ?? cart.id,
       paymentMethod: metodo,
       cashChangeFor,
@@ -198,36 +181,6 @@ export class PaymentTools {
         label: str(pm.label) ?? (pm.type as string),
         instructions: paymentInstructions(pm),
       }));
-  }
-
-  // --- Estado del checkout: helper mínimo, a unificar con CheckoutDraftStore en S3.3 ---
-
-  private async readDraft(conversationId: string): Promise<CheckoutDraft | null> {
-    const conv = await this.prisma.conversation.findUnique({
-      where: { id: conversationId },
-      select: { metadata: true },
-    });
-    const checkout = asRecord(asRecord(asRecord(conv?.metadata)?.delivery)?.checkout);
-    return checkout ? (checkout as unknown as CheckoutDraft) : null;
-  }
-
-  /** Mezcla `metadata.delivery.checkout` sin pisar el resto de `metadata` ni de `delivery`. */
-  private async writeDraft(conversationId: string, draft: CheckoutDraft): Promise<void> {
-    const conv = await this.prisma.conversation.findUnique({
-      where: { id: conversationId },
-      select: { metadata: true },
-    });
-    const metadata = asRecord(conv?.metadata) ?? {};
-    const delivery = asRecord(metadata.delivery) ?? {};
-    await this.prisma.conversation.update({
-      where: { id: conversationId },
-      data: {
-        metadata: {
-          ...metadata,
-          delivery: { ...delivery, checkout: draft },
-        } as unknown as Prisma.InputJsonValue,
-      },
-    });
   }
 
   private async safe(fn: () => Promise<ToolResult>): Promise<ToolResult> {

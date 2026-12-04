@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { DEFAULT_WHATSAPP_API_VERSION } from '../../common/config/whatsapp-api.config';
 
 export interface SendMessageResult {
   success: boolean;
@@ -54,7 +55,10 @@ export class WhatsAppOutboundService {
   constructor(private readonly configService: ConfigService) {
     this.accessToken = this.configService.get<string>('WHATSAPP_ACCESS_TOKEN', '');
     this.phoneNumberId = this.configService.get<string>('WHATSAPP_PHONE_NUMBER_ID', '');
-    this.apiVersion = this.configService.get<string>('WHATSAPP_API_VERSION', 'v18.0');
+    this.apiVersion = this.configService.get<string>(
+      'WHATSAPP_API_VERSION',
+      DEFAULT_WHATSAPP_API_VERSION,
+    );
     this.apiUrl = this.configService.get<string>('WHATSAPP_API_URL', 'https://graph.facebook.com');
     // Delivery S1.5: with WHATSAPP_SANDBOX=true (fake Graph API) tests really send over HTTP
     const sandbox = String(this.configService.get('WHATSAPP_SANDBOX') ?? 'false') === 'true';
