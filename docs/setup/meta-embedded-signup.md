@@ -5,7 +5,7 @@
 
 This guide covers the setup for merchant self-service WhatsApp channel onboarding using Meta's Embedded Signup feature.
 
-> **Por qué cambió (S6.1).** Meta dio de baja Embedded Signup v2/v3 el 15-oct-2026. La versión solo se elige con `extras.version` en `FB.login` (SDK de JS); el redirect a `dialog/oauth` no la soporta. El dashboard ahora lanza el flujo con el SDK y cierra el alta con `POST /onboarding/whatsapp/complete`. `GET /start` y `GET /callback` siguen existiendo sin cambios (flujo legacy), pero el dashboard ya no los usa.
+> **Por qué cambió (S6.1).** Meta dio de baja Embedded Signup v2/v3 el 15-oct-2026. La versión solo se elige con `extras.version` en `FB.login` (SDK de JS); el redirect a `dialog/oauth` no la soporta. El dashboard ahora lanza el flujo con el SDK y cierra el alta con `POST /onboarding/whatsapp/complete`. **S6.2:** `GET /start` y `GET /callback` (flujo por redirect) se retiraron y ahora responden `404`; la cookie `meta_oauth_state` y el CSRF se conservan, ahora en `/embedded-signup/config` y `/complete`.
 
 ### Flujo v5 (resumen)
 
@@ -87,22 +87,12 @@ META_REDIRECT_URI="https://yourdomain.com/onboarding/whatsapp/callback"
 **Important Notes:**
 
 - El flujo v5 (S6.1) solo necesita `META_APP_ID`, `META_APP_SECRET`, `META_CONFIG_ID` y `WHATSAPP_API_VERSION` (la versión de Graph que se pasa a `FB.init` y se usa en las llamadas). No hay variables nuevas.
-- `META_REDIRECT_URI` solo lo usa el flujo legacy (`/start` + `/callback`) y para derivar la URL del webhook (`…/webhooks/whatsapp`); mantenlo apuntando a la API.
-- `META_REDIRECT_URI` must be the **complete callback URL** including protocol and path
-- This URL must be added to your Meta App's redirect URI allowlist (see next section)
-- For development, you can use `http://localhost:3000/onboarding/whatsapp/callback`
+- `META_REDIRECT_URI` ya **no es una URI de OAuth** (el flujo por redirect se retiró en S6.2). Solo se usa para derivar la URL pública de la API y de ahí la URL del webhook (`…/webhooks/whatsapp`): se le quita el sufijo `/onboarding/whatsapp/callback`. Mantenla como `https://<api>/onboarding/whatsapp/callback`; no hay que agregarla a ninguna lista de Meta.
+- Para desarrollo local: `http://localhost:3000/onboarding/whatsapp/callback`.
 
-## 5. Configure OAuth Redirect URIs in Meta App
+## 5. OAuth Redirect URIs (ya no se usan)
 
-> Solo para el flujo legacy (`GET /start` → `GET /callback`). El flujo v5 canjea el código del SDK de JS sin `redirect_uri`.
-
-1. Go to your app dashboard → **Settings → Basic**
-2. Scroll to **"OAuth Redirect URIs"** (or add under Products → Facebook Login → Settings)
-3. Click "Add Platform" → "Website"
-4. Add your callback URL:
-   - Production: `https://yourdomain.com/onboarding/whatsapp/callback`
-   - Development: `http://localhost:3000/onboarding/whatsapp/callback`
-5. Save changes
+El flujo v5 canjea el código del SDK de JS sin `redirect_uri`, así que **no hay que registrar ninguna URI de redirección** en la app de Meta. Lo que sí hace falta es el dominio del dashboard en *Allowed Domains for the JavaScript SDK* (§3.3). Si la app aún tiene la URI `…/onboarding/whatsapp/callback` de la versión anterior, se puede quitar.
 
 ## 6. Webhook Configuration
 
@@ -154,7 +144,7 @@ Expected result:
 
 ### State Mismatch (403 Forbidden)
 
-**Issue**: Callback returns 403 with "Invalid state parameter (CSRF protection)"
+**Issue**: `POST /onboarding/whatsapp/complete` returns 403 with "Invalid state parameter (CSRF protection)"
 
 **Causes**:
 - Cookie `meta_oauth_state` expired (5 min TTL)
@@ -162,7 +152,7 @@ Expected result:
 - Multiple OAuth flows started simultaneously
 
 **Solution**:
-- Restart the flow from `/onboarding/whatsapp/start`
+- Restart the flow: **Conectar WhatsApp** again (the dashboard asks for a fresh `state` with `GET /onboarding/whatsapp/embedded-signup/config`)
 - Check browser console for cookie warnings
 - Ensure `NODE_ENV=production` sets `secure: true` for cookies
 
@@ -227,8 +217,7 @@ Before going to production, ensure:
 - [ ] Configuración de Facebook Login for Business tipo **Embedded Signup** con **Cloud API** creada y su ID en `META_CONFIG_ID`
 - [ ] Dominio del dashboard en **Allowed Domains for the JavaScript SDK**
 - [ ] `META_APP_ID`, `META_APP_SECRET`, `META_CONFIG_ID` are set in production environment
-- [ ] `META_REDIRECT_URI` points to your production callback URL
-- [ ] Production callback URL is added to Meta App's OAuth Redirect URIs allowlist
+- [ ] `META_REDIRECT_URI` points to `https://<api>/onboarding/whatsapp/callback` (solo para derivar la URL del webhook; no se registra en Meta)
 - [ ] Webhook URL is publicly accessible and configured in Meta App Dashboard
 - [ ] `NODE_ENV=production` is set (enables `secure: true` for cookies)
 - [ ] `AUTH_REDIRECT_URL` is set to your production domain
@@ -329,33 +318,9 @@ Reintenta `POST /{PHONE_NUMBER_ID}/register` con el PIN guardado. **Response 201
 
 ---
 
-#### `GET /onboarding/whatsapp/start` (legacy)
+#### `GET /onboarding/whatsapp/start` y `GET /onboarding/whatsapp/callback` (retirados, S6.2)
 
-**Auth**: Required (SessionAuthGuard)
-
-**Response**: 302 redirect to Meta OAuth URL
-
-**Cookies Set**:
-- `meta_oauth_state`: UUID v4, httpOnly, sameSite=lax, 5min TTL
-
----
-
-#### `GET /onboarding/whatsapp/callback` (legacy)
-
-**Auth**: Required (SessionAuthGuard)
-
-**Query Parameters**:
-- `code` (string): Authorization code from Meta
-- `state` (string): State parameter for CSRF protection
-
-**Success**: 200 HTML que hace `window.opener.postMessage({ type: 'whatsapp-connected', channelId })` y cierra la ventana.
-
-**Errors**:
-- `403 Forbidden`: State mismatch (CSRF protection)
-- `409 Conflict`: Phone number already connected to another merchant
-- 200 HTML con `whatsapp-error` (`invalid_code`, `waba_fetch_failed`, …) para otros errores
-
-No registra el número ni crea plantillas: usa `phone_numbers[0]` de la WABA y solo sirve para versiones de Embedded Signup que Meta ya retiró.
+Responden `404`. Eran el flujo por redirect a `dialog/oauth`, que no soporta Embedded Signup v5. Usar `GET /embedded-signup/config` + `POST /complete`.
 
 ---
 

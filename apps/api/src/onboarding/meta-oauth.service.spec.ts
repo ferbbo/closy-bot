@@ -62,22 +62,6 @@ describe('AC-14, AC-15: MetaOAuthService', () => {
     jest.clearAllMocks();
   });
 
-  describe('startOnboarding', () => {
-    it('should generate state and auth URL', () => {
-      mockMetaProvider.getAuthorizationUrl.mockReturnValue('https://facebook.com/oauth');
-
-      const result = service.startOnboarding();
-
-      expect(result.state).toBeDefined();
-      expect(result.state).toMatch(/^[0-9a-f-]{36}$/); // UUID format
-      expect(result.authUrl).toBe('https://facebook.com/oauth');
-      expect(mockMetaProvider.getAuthorizationUrl).toHaveBeenCalledWith(
-        result.state,
-        expect.stringContaining('/callback'),
-      );
-    });
-  });
-
   describe('S6.1: completeEmbeddedSignup', () => {
     const input = {
       code: 'sdk-code',
@@ -215,215 +199,147 @@ describe('AC-14, AC-15: MetaOAuthService', () => {
     });
   });
 
-  describe('AC-14: handleCallback - happy path', () => {
-    it('should exchange code, fetch WABA, create channel, and subscribe webhook', async () => {
-      const code = 'test-code';
-      const merchantId = 'merchant-123';
+  describe('completeEmbeddedSignup: channel lifecycle (AC-12, AC-13, AC-15, AC-04, AC-05)', () => {
+    const input = (phoneNumberId = 'phone-1') => ({
+      code: 'sdk-code',
+      wabaId: 'waba-1',
+      phoneNumberId,
+    });
+    const channelRow = {
+      id: 'channel-1',
+      externalId: 'phone-1',
+      displayName: 'Test Business',
+      credentials: { accessToken: 'tok' },
+      status: 'connected',
+      statusReason: null,
+      webhookSubscribed: true,
+    };
 
-      // Mock provider responses
+    /** `existing` responde la búsqueda por (type, externalId); lo demás, la fila del canal. */
+    function stubLookup(existing: unknown) {
+      mockPrismaService.channel.findUnique.mockImplementation(
+        async ({ where }: { where: Record<string, unknown> }) =>
+          where.type_externalId ? existing : channelRow,
+      );
+    }
+
+    beforeEach(() => {
       mockMetaProvider.exchangeCodeForToken.mockResolvedValue({
-        access_token: 'mock-token',
+        access_token: 'tok',
         token_type: 'bearer',
       });
-
       mockMetaProvider.fetchWabaInfo.mockResolvedValue({
-        id: 'waba-123',
+        id: 'waba-1',
         name: 'Test WABA',
         phone_numbers: [
-          {
-            id: 'phone-123',
-            display_phone_number: '+573001234567',
-            verified_name: 'Test Business',
-          },
+          { id: 'phone-1', display_phone_number: '+571', verified_name: 'Test Business' },
         ],
       });
-
       mockMetaProvider.subscribeWebhook.mockResolvedValue({ success: true });
-
-      // Mock Prisma: no existing channel
-      mockPrismaService.channel.findUnique.mockResolvedValue(null);
+      mockMetaProvider.registerPhoneNumber.mockResolvedValue({ success: true });
+      mockPrismaService.channel.count.mockResolvedValue(0);
       mockPrismaService.channel.create.mockResolvedValue({
-        id: 'channel-123',
-        merchantId,
-        type: 'WHATSAPP',
-        externalId: 'phone-123',
+        id: 'channel-1',
         displayName: 'Test Business',
-        wabaId: 'waba-123',
-        status: 'pending',
       });
       mockPrismaService.channel.update.mockResolvedValue({
-        id: 'channel-123',
-        status: 'connected',
-        webhookSubscribed: true,
+        id: 'channel-1',
+        displayName: 'Test Business',
       });
-
-      const result = await service.handleCallback(code, merchantId);
-
-      expect(result.channelId).toBe('channel-123');
-      expect(result.displayName).toBe('Test Business');
-      expect(mockMetaProvider.exchangeCodeForToken).toHaveBeenCalledWith(code, expect.any(String));
-      expect(mockMetaProvider.fetchWabaInfo).toHaveBeenCalled();
-      expect(mockPrismaService.channel.create).toHaveBeenCalled();
-      expect(mockMetaProvider.subscribeWebhook).toHaveBeenCalledWith(
-        'waba-123',
-        'mock-token',
-        expect.any(String),
-        expect.any(String),
-      );
-      expect(mockPrismaService.channel.update).toHaveBeenCalledWith({
-        where: { id: 'channel-123' },
-        data: expect.objectContaining({
-          status: 'connected',
-          webhookSubscribed: true,
-        }),
-      });
+      mockPrismaService.merchant.findUnique.mockResolvedValue(null);
     });
-  });
 
-  describe('AC-15: handleCallback - webhook subscription failure', () => {
-    it('should create channel with status=connected but webhookSubscribed=false on subscription failure', async () => {
-      const code = 'test-code';
-      const merchantId = 'merchant-123';
-
-      mockMetaProvider.exchangeCodeForToken.mockResolvedValue({
-        access_token: 'mock-token',
-        token_type: 'bearer',
-      });
-
-      mockMetaProvider.fetchWabaInfo.mockResolvedValue({
-        id: 'waba-123',
-        name: 'Test WABA',
-        phone_numbers: [
-          {
-            id: 'phone-123',
-            display_phone_number: '+573001234567',
-            verified_name: 'Test Business',
-          },
-        ],
-      });
-
-      // Webhook subscription fails
+    it('AC-15: a failed webhook subscription keeps the channel connected with webhookSubscribed=false', async () => {
+      stubLookup(null);
       mockMetaProvider.subscribeWebhook.mockResolvedValue({
         success: false,
-        error: 'Meta API error',
+        error: 'Meta API error: 500',
       });
 
-      mockPrismaService.channel.findUnique.mockResolvedValue(null);
-      mockPrismaService.channel.create.mockResolvedValue({
-        id: 'channel-123',
-        merchantId,
-        type: 'WHATSAPP',
-        status: 'pending',
-      });
-      mockPrismaService.channel.update.mockResolvedValue({
-        id: 'channel-123',
-        status: 'connected',
-        webhookSubscribed: false,
-      });
+      await service.completeEmbeddedSignup('merchant-123', input());
 
-      const result = await service.handleCallback(code, merchantId);
-
-      expect(result.channelId).toBe('channel-123');
-      // Verify channel updated with connected status but webhookSubscribed=false
       expect(mockPrismaService.channel.update).toHaveBeenCalledWith({
-        where: { id: 'channel-123' },
+        where: { id: 'channel-1' },
         data: expect.objectContaining({
           status: 'connected',
           webhookSubscribed: false,
-          statusReason: expect.stringContaining('failed'),
+          statusReason: expect.stringContaining('Webhook subscription failed'),
         }),
       });
     });
-  });
 
-  describe('AC-12: phone_number_id duplicate (different merchant)', () => {
-    it('should throw ConflictException if phone number belongs to another merchant', async () => {
-      const code = 'test-code';
-      const merchantId = 'merchant-123';
+    it('AC-12: throws ConflictException if the phone number belongs to another merchant', async () => {
+      stubLookup({ id: 'existing', merchantId: 'other-merchant', externalId: 'phone-1' });
 
-      mockMetaProvider.exchangeCodeForToken.mockResolvedValue({
-        access_token: 'mock-token',
-        token_type: 'bearer',
-      });
-
-      mockMetaProvider.fetchWabaInfo.mockResolvedValue({
-        id: 'waba-123',
-        name: 'Test WABA',
-        phone_numbers: [
-          {
-            id: 'phone-123',
-            display_phone_number: '+573001234567',
-            verified_name: 'Test Business',
-          },
-        ],
-      });
-
-      // Existing channel belongs to different merchant
-      mockPrismaService.channel.findUnique.mockResolvedValue({
-        id: 'existing-channel',
-        merchantId: 'other-merchant',
-        type: 'WHATSAPP',
-        externalId: 'phone-123',
-      });
-
-      await expect(service.handleCallback(code, merchantId)).rejects.toThrow(ConflictException);
-      await expect(service.handleCallback(code, merchantId)).rejects.toThrow(
+      await expect(service.completeEmbeddedSignup('merchant-123', input())).rejects.toThrow(
+        ConflictException,
+      );
+      await expect(service.completeEmbeddedSignup('merchant-123', input())).rejects.toThrow(
         'already connected to another merchant',
       );
+      expect(mockMetaProvider.registerPhoneNumber).not.toHaveBeenCalled();
     });
-  });
 
-  describe('AC-13: phone_number_id duplicate (same merchant - idempotent)', () => {
-    it('should update credentials if phone number already belongs to same merchant', async () => {
-      const code = 'test-code';
-      const merchantId = 'merchant-123';
-
-      mockMetaProvider.exchangeCodeForToken.mockResolvedValue({
-        access_token: 'new-token',
-        token_type: 'bearer',
-      });
-
-      mockMetaProvider.fetchWabaInfo.mockResolvedValue({
-        id: 'waba-123',
-        name: 'Test WABA',
-        phone_numbers: [
-          {
-            id: 'phone-123',
-            display_phone_number: '+573001234567',
-            verified_name: 'Test Business Updated',
-          },
-        ],
-      });
-
-      mockMetaProvider.subscribeWebhook.mockResolvedValue({ success: true });
-
-      // Existing channel belongs to same merchant
-      mockPrismaService.channel.findUnique.mockResolvedValue({
-        id: 'existing-channel',
-        merchantId: merchantId,
-        type: 'WHATSAPP',
-        externalId: 'phone-123',
+    it('AC-13: reconnecting the same number updates the channel (same id) and keeps the stored PIN', async () => {
+      stubLookup({
+        id: 'channel-1',
+        merchantId: 'merchant-123',
+        externalId: 'phone-1',
+        credentials: { accessToken: 'old', registrationPin: '654321' },
       });
       mockPrismaService.channel.update.mockResolvedValue({
-        id: 'existing-channel',
-        merchantId: merchantId,
-        displayName: 'Test Business Updated',
-        status: 'connected',
+        id: 'channel-1',
+        displayName: 'Test Business',
       });
 
-      const result = await service.handleCallback(code, merchantId);
+      const result = await service.completeEmbeddedSignup('merchant-123', input());
 
-      expect(result.channelId).toBe('existing-channel');
-      expect(result.displayName).toBe('Test Business Updated');
+      expect(result.channelId).toBe('channel-1');
+      expect(mockPrismaService.channel.create).not.toHaveBeenCalled();
       expect(mockPrismaService.channel.update).toHaveBeenCalledWith({
-        where: { id: 'existing-channel' },
+        where: { id: 'channel-1' },
         data: expect.objectContaining({
-          credentials: expect.objectContaining({
-            accessToken: 'new-token',
-          }),
-          displayName: 'Test Business Updated',
+          displayName: 'Test Business',
+          credentials: expect.objectContaining({ accessToken: 'tok', registrationPin: '654321' }),
         }),
       });
+    });
+
+    it('AC-04: blocks a second channel when mode=mvp (merchant already has one)', async () => {
+      stubLookup(null);
+      mockPrismaService.channel.count.mockResolvedValue(1);
+
+      await expect(service.completeEmbeddedSignup('merchant-123', input())).rejects.toThrow(
+        ForbiddenException,
+      );
+      await expect(service.completeEmbeddedSignup('merchant-123', input())).rejects.toThrow(
+        'Multi-channel requires enterprise plan',
+      );
+      expect(mockPrismaService.channel.create).not.toHaveBeenCalled();
+    });
+
+    it('AC-05: the gating check counts the merchant channels', async () => {
+      stubLookup(null);
+      mockPrismaService.channel.count.mockResolvedValue(2);
+
+      await expect(service.completeEmbeddedSignup('merchant-abc', input())).rejects.toThrow(
+        ForbiddenException,
+      );
+      expect(mockPrismaService.channel.count).toHaveBeenCalledWith({
+        where: { merchantId: 'merchant-abc' },
+      });
+    });
+
+    it('AC-04 (dev mode): allows a second channel when isMultiChannelEnabled=true', async () => {
+      const module = await buildModule({ isMultiChannelEnabled: true });
+      const devService = module.get<MetaOAuthService>(MetaOAuthService);
+      stubLookup(null);
+      mockPrismaService.channel.count.mockResolvedValue(3);
+
+      const result = await devService.completeEmbeddedSignup('merchant-dev', input());
+
+      expect(result.channelId).toBe('channel-1');
+      expect(mockPrismaService.channel.count).not.toHaveBeenCalled();
     });
   });
 
@@ -460,83 +376,4 @@ describe('AC-14, AC-15: MetaOAuthService', () => {
   // ──────────────────────────────────────────────────────────
   // AC-04 / AC-05: Multi-channel gating (PR-MVP-01)
   // ──────────────────────────────────────────────────────────
-  describe('AC-04: blocks second channel creation when mode=mvp', () => {
-    it('throws ForbiddenException when merchant has 1 channel and FEATURES_MODE=mvp', async () => {
-      // isMultiChannelEnabled = false (MVP default)
-      const code = 'test-code';
-      const merchantId = 'merchant-123';
-
-      mockMetaProvider.exchangeCodeForToken.mockResolvedValue({ access_token: 'mock-token' });
-      mockMetaProvider.fetchWabaInfo.mockResolvedValue({
-        id: 'waba-123',
-        name: 'Test WABA',
-        phone_numbers: [{ id: 'phone-456', display_phone_number: '+1234', verified_name: 'Biz' }],
-      });
-
-      // No existing channel with this phone number (new channel for this merchant)
-      mockPrismaService.channel.findUnique.mockResolvedValue(null);
-      // Merchant already has 1 channel
-      mockPrismaService.channel.count.mockResolvedValue(1);
-
-      await expect(service.handleCallback(code, merchantId)).rejects.toThrow(ForbiddenException);
-      await expect(service.handleCallback(code, merchantId)).rejects.toThrow(
-        'Multi-channel requires enterprise plan',
-      );
-    });
-  });
-
-  describe('AC-05: merchant with 1 existing channel cannot create another in MVP', () => {
-    it('the gating check uses channel.count for the merchant', async () => {
-      const code = 'test-code';
-      const merchantId = 'merchant-abc';
-
-      mockMetaProvider.exchangeCodeForToken.mockResolvedValue({ access_token: 'tok' });
-      mockMetaProvider.fetchWabaInfo.mockResolvedValue({
-        id: 'waba-1',
-        name: 'WABA',
-        phone_numbers: [{ id: 'phone-999', display_phone_number: '+999', verified_name: 'X' }],
-      });
-      mockPrismaService.channel.findUnique.mockResolvedValue(null); // no conflict
-      mockPrismaService.channel.count.mockResolvedValue(2); // 2 existing channels
-
-      await expect(service.handleCallback(code, merchantId)).rejects.toThrow(ForbiddenException);
-      expect(mockPrismaService.channel.count).toHaveBeenCalledWith({
-        where: { merchantId },
-      });
-    });
-  });
-
-  describe('AC-04 (dev mode): allows second channel when isMultiChannelEnabled=true', () => {
-    it('does NOT throw when mode=dev and MULTI_CHANNEL_ENABLED=true', async () => {
-      // Build service with isMultiChannelEnabled = true
-      const module = await buildModule({ isMultiChannelEnabled: true });
-      const devService = module.get<MetaOAuthService>(MetaOAuthService);
-      jest.clearAllMocks();
-
-      const code = 'test-code';
-      const merchantId = 'merchant-dev';
-
-      mockMetaProvider.exchangeCodeForToken.mockResolvedValue({ access_token: 'tok' });
-      mockMetaProvider.fetchWabaInfo.mockResolvedValue({
-        id: 'waba-1',
-        name: 'WABA',
-        phone_numbers: [{ id: 'phone-777', display_phone_number: '+777', verified_name: 'Dev' }],
-      });
-      mockMetaProvider.subscribeWebhook.mockResolvedValue({ success: true });
-      mockPrismaService.channel.findUnique.mockResolvedValue(null);
-      mockPrismaService.channel.count.mockResolvedValue(3); // many channels
-      mockPrismaService.channel.create.mockResolvedValue({
-        id: 'new-ch',
-        displayName: 'Dev',
-        status: 'pending',
-      });
-      mockPrismaService.channel.update.mockResolvedValue({ id: 'new-ch', status: 'connected' });
-
-      // Should NOT throw
-      const result = await devService.handleCallback(code, merchantId);
-      expect(result.channelId).toBe('new-ch');
-      // count should NOT be called (gating skipped)
-      expect(mockPrismaService.channel.count).not.toHaveBeenCalled();
-    });
-  });
 });

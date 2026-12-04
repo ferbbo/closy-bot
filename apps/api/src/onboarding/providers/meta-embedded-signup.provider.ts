@@ -6,17 +6,6 @@ import {
 } from '../../verticals/delivery/messaging/whatsapp-template-provisioner';
 import { whatsappApiUrl, whatsappApiVersion } from '../../common/config/whatsapp-api.config';
 
-interface MetaDebugTokenScope {
-  scope: string;
-  target_ids?: string[];
-}
-
-interface MetaDebugTokenData {
-  data?: {
-    granular_scopes?: MetaDebugTokenScope[];
-  };
-}
-
 /**
  * Provider for Meta Embedded Signup OAuth flow
  * Handles OAuth URL generation, token exchange, WABA info fetch, and webhook subscription
@@ -48,35 +37,15 @@ export class MetaEmbeddedSignupProvider {
   }
 
   /**
-   * Generate Meta OAuth authorization URL
-   * AC-02: should generate auth URL with state
-   */
-  getAuthorizationUrl(state: string, redirectUri: string): string {
-    const params = new URLSearchParams({
-      client_id: this.appId,
-      redirect_uri: redirectUri,
-      config_id: this.configId,
-      state: state,
-      response_type: 'code',
-      scope: 'whatsapp_business_management,whatsapp_business_messaging',
-    });
-
-    const authUrl = `https://www.facebook.com/${this.metaApiVersion}/dialog/oauth?${params.toString()}`;
-    this.logger.log(`Generated OAuth URL with state: ${state.substring(0, 8)}...`);
-    return authUrl;
-  }
-
-  /**
    * Exchange authorization code for access token
    * AC-03: should exchange code for access_token
-   * S6.1: sin `redirectUri` (código del SDK de JS de Embedded Signup) no se envía `redirect_uri`.
+   * El código del SDK de JS de Embedded Signup se canjea sin `redirect_uri` (S6.1).
    */
-  async exchangeCodeForToken(code: string, redirectUri?: string): Promise<MetaTokenResponse> {
+  async exchangeCodeForToken(code: string): Promise<MetaTokenResponse> {
     const url = `${this.metaApiUrl}/${this.metaApiVersion}/oauth/access_token`;
     const params = new URLSearchParams({
       client_id: this.appId,
       client_secret: this.appSecret,
-      ...(redirectUri ? { redirect_uri: redirectUri } : {}),
       code: code,
     });
 
@@ -106,37 +75,14 @@ export class MetaEmbeddedSignupProvider {
   }
 
   /**
-   * Fetch WABA info from Meta Graph API
-   * If wabaId is provided, fetch that specific WABA
-   * Otherwise, use debug_token to get WABA from token
+   * Fetch WABA info (+ phone numbers) from Meta Graph API.
+   * `wabaId` viene del session info de Embedded Signup (`messaging_account_ids[0]`).
    */
-  async fetchWabaInfo(accessToken: string, wabaId?: string): Promise<MetaWabaInfo> {
+  async fetchWabaInfo(accessToken: string, wabaId: string): Promise<MetaWabaInfo> {
     this.logger.log(`Fetching WABA info...`);
 
     try {
-      // If WABA ID not provided, fetch from debug_token
-      let targetWabaId = wabaId;
-      if (!targetWabaId) {
-        const debugUrl = `${this.metaApiUrl}/${this.metaApiVersion}/debug_token`;
-        const debugParams = new URLSearchParams({
-          input_token: accessToken,
-          access_token: `${this.appId}|${this.appSecret}`,
-        });
-
-        const debugResponse = await fetch(`${debugUrl}?${debugParams.toString()}`);
-        if (!debugResponse.ok) {
-          throw new Error(`Debug token failed: ${debugResponse.status}`);
-        }
-
-        const debugData = (await debugResponse.json()) as MetaDebugTokenData;
-        targetWabaId = debugData.data?.granular_scopes?.find(
-          (scope) => scope.scope === 'whatsapp_business_management',
-        )?.target_ids?.[0];
-
-        if (!targetWabaId) {
-          throw new Error('WABA ID not found in token scopes');
-        }
-      }
+      const targetWabaId = wabaId;
 
       // Fetch WABA details + phone numbers
       const wabaUrl = `${this.metaApiUrl}/${this.metaApiVersion}/${targetWabaId}`;
