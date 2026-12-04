@@ -357,7 +357,7 @@ model Channel {
   type              ChannelType
   externalId        String        @map("external_id") // phone_number_id for WhatsApp, page_id for Instagram
   displayName       String        @map("display_name") // Human-readable name (e.g., "Sucursal Centro")
-  credentials       Json // { accessToken, appSecret?, phoneNumberId?, wabaId? } - TODO: encrypt in future
+  credentials       Json // { accessToken, appSecret?, phoneNumberId?, wabaId? } - secretos cifrados enc:v1 (B5, channel-credentials.middleware)
   isActive          Boolean       @default(true) @map("is_active")
   // PR-13: Meta Embedded Signup fields
   wabaId            String?       @map("waba_id") // WhatsApp Business Account ID

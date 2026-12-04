@@ -1,13 +1,9 @@
 import { Injectable } from '@nestjs/common';
 
-/** Formato de cifras COP del módulo: 16000 → "$16.000" (sin depender de ICU). */
-export function formatCop(amount: number): string {
-  const n = Math.round(amount);
-  const sign = n < 0 ? '-' : '';
-  return `${sign}$${Math.abs(n)
-    .toString()
-    .replace(/\B(?=(\d{3})+(?!\d))/g, '.')}`;
-}
+import { formatCop } from './cart.presenter';
+
+/** Re-export: el formato de cifras COP vive en un solo lugar (`cart.presenter`). */
+export { formatCop };
 
 export interface MenuCategoryView {
   name: string;

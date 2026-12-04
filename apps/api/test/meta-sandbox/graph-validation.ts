@@ -148,6 +148,14 @@ export function validateTemplateMessage(raw: unknown, templates: RegisteredTempl
   }
 }
 
+/**
+ * S6.1 — Plantillas ficticias de la Template Library del sandbox (cuerpo fijo, parámetros
+ * posicionales, como en Meta). No son copia del catálogo real de Meta.
+ */
+export const SANDBOX_TEMPLATE_LIBRARY: Record<string, { body: string; paramCount: number }> = {
+  sandbox_delivery_update: { body: 'Tu pedido {{1}} va en camino.', paramCount: 1 },
+};
+
 /** Valida un POST /message_templates (nombre, categoría, cuerpo, ejemplos, duplicados). */
 export function validateTemplateCreate(
   body: Record<string, unknown>,
@@ -156,6 +164,9 @@ export function validateTemplateCreate(
   const name = String(body.name ?? '');
   const language = String(body.language ?? '');
   const category = String(body.category ?? '');
+  if (body.library_template_name !== undefined) {
+    return validateLibraryTemplateCreate(body, name, language, category, templates);
+  }
   const components = Array.isArray(body.components)
     ? (body.components as Array<Record<string, unknown>>)
     : [];
@@ -208,4 +219,51 @@ export function validateTemplateCreate(
     );
   }
   return { name, language, category, paramNames, components };
+}
+
+/** Template Library: `library_template_name` existente, categoría UTILITY, sin `components`. */
+function validateLibraryTemplateCreate(
+  body: Record<string, unknown>,
+  name: string,
+  language: string,
+  category: string,
+  templates: RegisteredTemplate[],
+): Omit<RegisteredTemplate, 'id' | 'status'> {
+  if (!TEMPLATE_NAME_RE.test(name))
+    throw new GraphError(
+      400,
+      100,
+      'Invalid parameter',
+      'name must be lowercase letters, digits and underscores',
+    );
+  if (!language) throw new GraphError(400, 100, 'Invalid parameter', 'language is required');
+  if (category !== 'UTILITY') {
+    throw new GraphError(
+      400,
+      100,
+      'Invalid parameter',
+      'category must be UTILITY for Template Library',
+    );
+  }
+  const library = SANDBOX_TEMPLATE_LIBRARY[String(body.library_template_name)];
+  if (!library) {
+    throw new GraphError(400, 100, 'Invalid parameter', 'library_template_name does not exist');
+  }
+  if (templates.some((t) => t.name === name && t.language === language)) {
+    throw new GraphError(
+      400,
+      100,
+      'Invalid parameter',
+      `Content in this language already exists for ${name}`,
+    );
+  }
+  return {
+    name,
+    language,
+    category,
+    paramNames: [],
+    components: [
+      { type: 'BODY', text: library.body, library_template_name: body.library_template_name },
+    ],
+  };
 }

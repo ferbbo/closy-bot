@@ -87,7 +87,7 @@ falso: `cd apps/api && npx jest --config test/jest-e2e.json --runInBand test/del
    `WHATSAPP_PHONE_NUMBER_ID` (número de prueba de Meta), `WHATSAPP_APP_SECRET` (App Secret de
    Closy-bot-qa), `WHATSAPP_WEBHOOK_VERIFY_TOKEN` (el que configures en el webhook), `META_APP_ID`,
    `META_APP_SECRET`, `WABA_ID`. `WHATSAPP_API_URL=https://graph.facebook.com`,
-   `WHATSAPP_API_VERSION=v21.0`, `FEATURES_MODE=dev`, `DELIVERY_ENABLED=true`. Sin
+   `WHATSAPP_API_VERSION=v27.0`, `FEATURES_MODE=dev`, `DELIVERY_ENABLED=true`. Sin
    `WHATSAPP_SANDBOX`.
 2. **Túnel HTTPS** a la API local (ngrok, cloudflared…) y en developers.facebook.com → Closy-bot-qa →
    WhatsApp → Configuration: cambiar el **callback** del webhook a `https://<túnel>/webhooks/whatsapp`
@@ -98,7 +98,7 @@ falso: `cd apps/api && npx jest --config test/jest-e2e.json --runInBand test/del
 4. **Canal y comercio:** crear el `Channel` del número de prueba (`externalId` = Phone Number ID,
    `wabaId` = WABA ID) asociado al comercio demo, y poner `merchant.whatsappNumber` = número del
    encargado (tu segundo número o el mismo para pruebas).
-5. **Plantillas:** `WABA_ID=<id> WHATSAPP_ACCESS_TOKEN=<token> pnpm tsx scripts/register-whatsapp-templates.ts --apply`
+5. **Plantillas:** `WABA_ID=<id> WHATSAPP_ACCESS_TOKEN=<token> pnpm tsx scripts/register-whatsapp-templates.ts --apply` (o, si el canal se conectó por Embedded Signup: `MERCHANT_ID=<id> DATABASE_URL=… CHANNEL_CREDENTIALS_KEY=…`, ver `ALTA-CLIENTE.md` paso 5)
    (llega con S1.4) y esperar `APPROVED` (llega por el webhook `message_template_status_update`).
 6. **Checklist de humo:**
    - [ ] Texto: "hola" → saludo con aviso de privacidad (una sola vez).

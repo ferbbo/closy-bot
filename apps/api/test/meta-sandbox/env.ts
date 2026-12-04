@@ -18,7 +18,11 @@ export const SANDBOX_ENV_KEYS = [
   'WHATSAPP_SANDBOX',
   'META_APP_ID',
   'META_APP_SECRET',
+  'META_CONFIG_ID',
 ] as const;
+
+/** config_id ficticio de Facebook Login for Business (Embedded Signup). */
+export const SANDBOX_CONFIG_ID = 'sandbox-config-id';
 
 export function sandboxEnv(baseUrl: string): Record<(typeof SANDBOX_ENV_KEYS)[number], string> {
   return {
@@ -31,6 +35,7 @@ export function sandboxEnv(baseUrl: string): Record<(typeof SANDBOX_ENV_KEYS)[nu
     WHATSAPP_SANDBOX: 'true',
     META_APP_ID: SANDBOX_APP.appId,
     META_APP_SECRET: SANDBOX_APP.appSecret,
+    META_CONFIG_ID: SANDBOX_CONFIG_ID,
   };
 }
 

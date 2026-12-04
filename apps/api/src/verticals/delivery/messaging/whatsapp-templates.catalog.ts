@@ -3,8 +3,10 @@ import type { TemplateDefinition, TemplateName } from '../contracts';
 /**
  * Catálogo v1 de plantillas utility de WhatsApp (SPEC §4.6a, F-22).
  *
- * Es la fuente de verdad (RN-31): `register-whatsapp-templates` registra exactamente esto y
- * `BusinessMessenger` solo envía plantillas de aquí. Idioma `es`, categoría UTILITY,
+ * Es la fuente de verdad (RN-31): el alta por Embedded Signup (`POST /onboarding/whatsapp/complete`)
+ * y `register-whatsapp-templates` registran exactamente esto (vía `whatsapp-template-provisioner`) y
+ * `BusinessMessenger` solo envía plantillas de aquí. Ninguna viene de la Template Library de Meta
+ * todavía: ver `docs/delivery-agent/TEMPLATES-LIBRARY.md`. Idioma `es`, categoría UTILITY,
  * `parameter_format: named`. Los ejemplos son ficticios (revisión de Meta), nunca datos reales.
  */
 export const TEMPLATE_LANGUAGE_DEFAULT = 'es';

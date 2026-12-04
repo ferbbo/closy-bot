@@ -1,4 +1,8 @@
 import * as Joi from 'joi';
+import { DEFAULT_WHATSAPP_API_VERSION } from './whatsapp-api.config';
+
+/** 32 bytes: base64 (44 caracteres con padding) o hex (64 caracteres). */
+const CREDENTIALS_KEY_PATTERN = /^(?:[A-Za-z0-9+/]{43}=|[0-9a-fA-F]{64})$/;
 
 export const envValidationSchema = Joi.object({
   NODE_ENV: Joi.string().valid('development', 'production', 'test').default('development'),
@@ -12,10 +16,25 @@ export const envValidationSchema = Joi.object({
   // WhatsApp Cloud API configuration
   WHATSAPP_ACCESS_TOKEN: Joi.string().optional(),
   WHATSAPP_PHONE_NUMBER_ID: Joi.string().optional(),
-  WHATSAPP_API_VERSION: Joi.string().default('v18.0'),
+  WHATSAPP_API_VERSION: Joi.string()
+    .pattern(/^v\d+\.\d+$/)
+    .default(DEFAULT_WHATSAPP_API_VERSION),
   WHATSAPP_API_URL: Joi.string().default('https://graph.facebook.com'),
   WHATSAPP_WEBHOOK_VERIFY_TOKEN: Joi.string().optional().default('your-verify-token'),
   WHATSAPP_APP_SECRET: Joi.string().optional(),
+  // B5: clave AES-256 (32 bytes, base64 u hex) para cifrar channels.credentials. Obligatoria en
+  // producción. `_PREVIOUS` solo descifra (rotación); ver docs/delivery-agent/PRODUCCION.md.
+  CHANNEL_CREDENTIALS_KEY: Joi.string()
+    .pattern(CREDENTIALS_KEY_PATTERN)
+    .when('NODE_ENV', {
+      is: 'production',
+      then: Joi.required(),
+      otherwise: Joi.optional().allow(''),
+    }),
+  CHANNEL_CREDENTIALS_KEY_PREVIOUS: Joi.string()
+    .pattern(CREDENTIALS_KEY_PATTERN)
+    .optional()
+    .allow(''),
   // Delivery S1.5: Meta Sandbox (fake Graph API) — only tests / local demo; never in production
   WHATSAPP_SANDBOX: Joi.boolean().default(false),
 

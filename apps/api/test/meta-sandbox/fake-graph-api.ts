@@ -27,13 +27,48 @@ export type { RegisteredTemplate, SentMessage } from './graph-validation';
  *   GET  /__media/:mediaId                   binario del media (requiere Bearer)
  *   POST /:v/:wabaId/message_templates       registro de plantilla (valida categoría, nombre, ejemplos) → APPROVED
  *   GET  /:v/:wabaId/message_templates       listado
+ *   Embedded Signup (S6.1):
+ *   GET  /:v/oauth/access_token              canje del código (client_id/secret de SANDBOX_APP, código de `issueSignupCode`)
+ *   GET  /:v/:wabaId?fields=…                WABA + phone_numbers (solo `SANDBOX_APP.wabaId`)
+ *   POST /:v/:wabaId/subscribed_apps         suscripción de la app → { success: true }
+ *   POST /:v/:phoneNumberId/register         registro del número { messaging_product, pin(6 dígitos) } → { success: true }
  *   POST /__sandbox/fail-next                { endpoint, httpStatus, code, message } → la próxima llamada falla
  *   GET  /__sandbox/sent                     mensajes registrados
  *   GET  /__sandbox/templates                plantillas registradas
- *   POST /__sandbox/reset                    limpia mensajes, plantillas y fallos
+ *   GET  /__sandbox/calls                    llamadas de Embedded Signup y plantillas (método, ruta, query, body)
+ *   POST /__sandbox/reset                    limpia mensajes, plantillas, llamadas y fallos
+ *
+ * Auth: como Graph, acepta `Authorization: Bearer` o `access_token` en query/body.
  */
 
-export type SandboxEndpoint = 'messages' | 'media' | 'templates';
+export type SandboxEndpoint =
+  | 'messages'
+  | 'media'
+  | 'templates'
+  | 'oauth'
+  | 'subscribed_apps'
+  | 'register';
+const SANDBOX_ENDPOINTS: SandboxEndpoint[] = [
+  'messages',
+  'media',
+  'templates',
+  'oauth',
+  'subscribed_apps',
+  'register',
+];
+
+/** Llamada registrada (solo endpoints de alta y plantillas; los tokens se enmascaran). */
+export interface SandboxCall {
+  method: string;
+  path: string;
+  query: Record<string, string>;
+  body: Record<string, unknown>;
+}
+
+/** Código de Embedded Signup válido por defecto (lo que devuelve `FB.login` en el dashboard). */
+export const SANDBOX_SIGNUP_CODE = 'sandbox-signup-code';
+export const SANDBOX_DISPLAY_PHONE = '+57 300 0000001';
+export const SANDBOX_VERIFIED_NAME = 'Burger Barrio Sandbox';
 export interface SandboxError {
   httpStatus: number;
   code: number;
@@ -57,6 +92,8 @@ export class FakeGraphApi implements FakeGraphApiContract {
   private templates: RegisteredTemplate[] = [];
   private media = new Map<string, { buffer: Buffer; mimeType: string }>();
   private failures = new Map<SandboxEndpoint, SandboxError>();
+  private callLog: SandboxCall[] = [];
+  private signupCodes = new Set<string>();
   private seq = 0;
 
   constructor(
@@ -92,6 +129,8 @@ export class FakeGraphApi implements FakeGraphApiContract {
   reset(): void {
     this.messages = [];
     this.failures.clear();
+    this.callLog = [];
+    this.signupCodes = new Set([SANDBOX_SIGNUP_CODE]);
     this.templates = (this.opts.preloadTemplates ?? []).map((t) => ({
       ...t,
       id: this.nextId('tpl'),
@@ -119,6 +158,16 @@ export class FakeGraphApi implements FakeGraphApiContract {
     }));
   }
 
+  /** Llamadas de alta/plantillas registradas, en orden. */
+  calls(): SandboxCall[] {
+    return this.callLog.map((c) => ({ ...c, query: { ...c.query }, body: { ...c.body } }));
+  }
+
+  /** Habilita otro código de Embedded Signup (cada código se puede canjear una vez). */
+  issueSignupCode(code: string): void {
+    this.signupCodes.add(code);
+  }
+
   failNext(endpoint: SandboxEndpoint, error: SandboxError): void {
     this.failures.set(endpoint, error);
   }
@@ -144,7 +193,29 @@ export class FakeGraphApi implements FakeGraphApiContract {
       if (parts[0] === '__sandbox') {
         return this.handleControl(method, parts[1], body, res);
       }
-      this.assertAuth(req);
+      const query = Object.fromEntries(url.searchParams.entries());
+      if (parts.length === 3 && parts[1] === 'oauth' && parts[2] === 'access_token') {
+        this.record(method, url.pathname, query, body);
+        this.consumeFailure('oauth');
+        return this.send(res, 200, this.handleCodeExchange(query));
+      }
+      this.assertAuth(req, query, body);
+
+      if (parts.length === 2 && method === 'GET' && parts[1] === SANDBOX_APP.wabaId) {
+        this.record(method, url.pathname, query, body);
+        return this.send(res, 200, this.wabaInfo());
+      }
+      if (parts.length === 3 && parts[2] === 'subscribed_apps' && method === 'POST') {
+        this.record(method, url.pathname, query, body);
+        this.consumeFailure('subscribed_apps');
+        if (parts[1] !== SANDBOX_APP.wabaId) throw new GraphError(400, 100, 'Unknown WABA');
+        return this.send(res, 200, { success: true });
+      }
+      if (parts.length === 3 && parts[2] === 'register' && method === 'POST') {
+        this.record(method, url.pathname, query, body);
+        this.consumeFailure('register');
+        return this.send(res, 200, this.handleRegister(parts[1], body));
+      }
 
       if (parts[0] === '__media' && parts[1] && method === 'GET') {
         this.consumeFailure('media');
@@ -159,6 +230,7 @@ export class FakeGraphApi implements FakeGraphApiContract {
         return this.send(res, 200, this.handleMessage(parts[1], body));
       }
       if (parts.length === 3 && parts[2] === 'message_templates') {
+        this.record(method, url.pathname, query, body);
         this.consumeFailure('templates');
         if (method === 'POST') return this.send(res, 200, this.handleTemplateCreate(body));
         return this.send(res, 200, {
@@ -206,8 +278,7 @@ export class FakeGraphApi implements FakeGraphApiContract {
   ): void {
     if (action === 'fail-next' && method === 'POST') {
       const endpoint = body.endpoint as SandboxEndpoint;
-      if (!['messages', 'media', 'templates'].includes(endpoint))
-        throw new GraphError(400, 100, 'invalid endpoint');
+      if (!SANDBOX_ENDPOINTS.includes(endpoint)) throw new GraphError(400, 100, 'invalid endpoint');
       this.failNext(endpoint, {
         httpStatus: Number(body.httpStatus ?? 500),
         code: Number(body.code ?? 1),
@@ -218,6 +289,7 @@ export class FakeGraphApi implements FakeGraphApiContract {
     if (action === 'sent' && method === 'GET') return this.send(res, 200, { data: this.sent() });
     if (action === 'templates' && method === 'GET')
       return this.send(res, 200, { data: this.registeredTemplates() });
+    if (action === 'calls' && method === 'GET') return this.send(res, 200, { data: this.calls() });
     if (action === 'reset' && method === 'POST') {
       this.reset();
       return this.send(res, 200, { ok: true });
@@ -225,9 +297,17 @@ export class FakeGraphApi implements FakeGraphApiContract {
     throw new GraphError(404, 100, `Unknown sandbox action ${action}`);
   }
 
-  private assertAuth(req: IncomingMessage): void {
+  private assertAuth(
+    req: IncomingMessage,
+    query: Record<string, string> = {},
+    body: Record<string, unknown> = {},
+  ): void {
     const expected = this.opts.accessToken ?? SANDBOX_APP.accessToken;
-    if (req.headers.authorization !== `Bearer ${expected}`) {
+    const token =
+      req.headers.authorization === `Bearer ${expected}`
+        ? expected
+        : (query.access_token ?? (typeof body.access_token === 'string' ? body.access_token : ''));
+    if (token !== expected) {
       throw new GraphError(401, 190, 'Invalid OAuth access token - Cannot parse access token');
     }
   }
@@ -251,6 +331,61 @@ export class FakeGraphApi implements FakeGraphApiContract {
       contacts: [{ input: to, wa_id: to }],
       messages: [{ id }],
     };
+  }
+
+  private record(
+    method: string,
+    path: string,
+    query: Record<string, string>,
+    body: Record<string, unknown>,
+  ): void {
+    const mask = (v: unknown) => (typeof v === 'string' && v ? '***' : v);
+    const q = { ...query };
+    if ('access_token' in q) q.access_token = '***';
+    if ('client_secret' in q) q.client_secret = '***';
+    const b = { ...body };
+    if ('access_token' in b) b.access_token = mask(b.access_token);
+    this.callLog.push({ method, path, query: q, body: b });
+  }
+
+  private handleCodeExchange(query: Record<string, string>): Record<string, unknown> {
+    if (query.client_id !== SANDBOX_APP.appId || query.client_secret !== SANDBOX_APP.appSecret) {
+      throw new GraphError(400, 1, 'Error validating application. Invalid application ID.');
+    }
+    if (!query.code || !this.signupCodes.has(query.code)) {
+      throw new GraphError(400, 100, 'Invalid verification code format.');
+    }
+    this.signupCodes.delete(query.code);
+    return { access_token: this.opts.accessToken ?? SANDBOX_APP.accessToken, token_type: 'bearer' };
+  }
+
+  private wabaInfo(): Record<string, unknown> {
+    return {
+      id: SANDBOX_APP.wabaId,
+      name: 'Sandbox WABA',
+      phone_numbers: {
+        data: [
+          {
+            id: SANDBOX_APP.phoneNumberId,
+            display_phone_number: SANDBOX_DISPLAY_PHONE,
+            verified_name: SANDBOX_VERIFIED_NAME,
+          },
+        ],
+      },
+    };
+  }
+
+  private handleRegister(phoneNumberId: string, body: Record<string, unknown>) {
+    if (phoneNumberId !== SANDBOX_APP.phoneNumberId) {
+      throw new GraphError(400, 100, `Object with ID '${phoneNumberId}' does not exist`);
+    }
+    if (body.messaging_product !== 'whatsapp') {
+      throw new GraphError(400, 100, '(#100) The parameter messaging_product is required.');
+    }
+    if (typeof body.pin !== 'string' || !/^\d{6}$/.test(body.pin)) {
+      throw new GraphError(400, 100, '(#100) Param pin must be a 6-digit string');
+    }
+    return { success: true };
   }
 
   private handleTemplateCreate(body: Record<string, unknown>): Record<string, unknown> {

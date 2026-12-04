@@ -15,3 +15,11 @@ export interface WebhookSubscriptionResponseDto {
   success: boolean;
   message: string;
 }
+
+/**
+ * S6.1-T2: respuesta del reintento de registro del número
+ */
+export interface PhoneRegistrationResponseDto {
+  success: boolean;
+  message: string;
+}

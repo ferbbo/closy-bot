@@ -188,8 +188,9 @@ describe('OutboxService', () => {
       expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('length=100 chars'));
       expect(logSpy).not.toHaveBeenCalledWith(expect.stringContaining('AAAA'));
 
-      // DEBUG level may include truncated text for development
-      expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('A'.repeat(50) + '...'));
+      // DEBUG tampoco incluye el texto (PII): solo su longitud
+      expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('length: 100'));
+      expect(debugSpy).not.toHaveBeenCalledWith(expect.stringContaining('AAAA'));
     });
   });
   // Delivery S1.4-T1
