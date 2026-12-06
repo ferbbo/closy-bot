@@ -101,7 +101,7 @@ Modelo: **una app de Meta de Closy**. Cada restaurante conecta **su propio** WAB
 3. Caso de uso **WhatsApp Business Messaging** en la app.
 4. **Proveedor de tecnología (Tech Provider):** para conectar WABAs de otros negocios con Embedded Signup, Meta exige que la app pase por el proceso de Tech Provider y obtenga **acceso avanzado** a `whatsapp_business_management`, `whatsapp_business_messaging` y `business_management` vía App Review **(verificar requisitos vigentes en la documentación de Meta)**. Preparar: video del flujo de Embedded Signup desde el dashboard, política de privacidad pública, términos de servicio y URL de eliminación de datos.
 5. **Configuración de Embedded Signup** (Facebook Login for Business → Configurations → Crear): producto WhatsApp, permisos de arriba. El ID resultante va en `META_CONFIG_ID`. Guía detallada: `docs/setup/meta-embedded-signup.md`.
-6. **URIs de redirección OAuth válidas:** `https://api.<dominio>/onboarding/whatsapp/callback` (= `META_REDIRECT_URI`).
+6. **Dominio del SDK de JS:** agregar el dominio público del dashboard en *Allowed Domains for the JavaScript SDK* (Embedded Signup v5 usa el SDK de JS). Ya **no** hay URIs de redirección OAuth que registrar (S6.2).
 7. **Webhook** (app → WhatsApp → Configuration):
    - Callback URL: `https://api.<dominio>/webhooks/whatsapp`
    - Verify token: un valor aleatorio largo = `WHATSAPP_WEBHOOK_VERIFY_TOKEN`
@@ -231,7 +231,7 @@ Todas están declaradas en `apps/api/src/common/config/env.validation.ts`. 🔒 
 | `META_APP_ID` | ID de la app | |
 | 🔒 `META_APP_SECRET` | App Secret (mismo que arriba) | |
 | `META_CONFIG_ID` | ID de configuración de Embedded Signup | |
-| `META_REDIRECT_URI` | `https://api.<dominio>/onboarding/whatsapp/callback` | |
+| `META_REDIRECT_URI` | `https://api.<dominio>/onboarding/whatsapp/callback` | solo deriva la URL del webhook; ya no es una URI de OAuth (S6.2) |
 | 🔒 `GOOGLE_CLIENT_ID` / 🔒 `GOOGLE_CLIENT_SECRET` | §3.6 | |
 | 🔒 `MICROSOFT_CLIENT_ID` / 🔒 `MICROSOFT_CLIENT_SECRET` | §3.6 | |
 | `AUTH_REDIRECT_URL` | `https://api.<dominio>` | |

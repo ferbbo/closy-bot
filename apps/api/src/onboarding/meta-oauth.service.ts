@@ -55,7 +55,6 @@ export interface OnboardedChannel {
 @Injectable()
 export class MetaOAuthService {
   private readonly logger = new Logger(MetaOAuthService.name);
-  private readonly redirectUri: string;
   private readonly webhookUrl: string;
   private readonly webhookVerifyToken: string;
 
@@ -64,26 +63,13 @@ export class MetaOAuthService {
     private readonly prisma: PrismaService,
     private readonly featureFlags: FeatureFlagsService,
   ) {
-    // META_REDIRECT_URI is the full callback URL (not baseUrl)
-    this.redirectUri =
+    // S6.2: el flujo por redirect se retiró; META_REDIRECT_URI solo sirve para derivar la URL
+    // pública de la API (se le quita el sufijo histórico /onboarding/whatsapp/callback).
+    const redirectUri =
       process.env.META_REDIRECT_URI || 'http://localhost:3000/onboarding/whatsapp/callback';
-    // Extract base URL for webhook URL construction
-    const baseUrl = this.redirectUri.replace(/\/onboarding\/whatsapp\/callback$/, '');
+    const baseUrl = redirectUri.replace(/\/onboarding\/whatsapp\/callback$/, '');
     this.webhookUrl = `${baseUrl}/webhooks/whatsapp`;
     this.webhookVerifyToken = process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN || 'default-verify-token';
-  }
-
-  /**
-   * Start OAuth flow: generate state and authorization URL
-   * REQ-04: Endpoint start with state cookie
-   * AC-04: should redirect to Meta
-   */
-  startOnboarding(): { state: string; authUrl: string } {
-    const state = randomUUID();
-    const authUrl = this.metaProvider.getAuthorizationUrl(state, this.redirectUri);
-
-    this.logger.log(`OAuth flow started with state: ${state.substring(0, 8)}...`);
-    return { state, authUrl };
   }
 
   /**
@@ -96,43 +82,6 @@ export class MetaOAuthService {
     graphApiVersion: string;
   } {
     return { state: randomUUID(), ...this.metaProvider.getEmbeddedSignupConfig() };
-  }
-
-  /**
-   * Handle OAuth callback: exchange code, fetch WABA, create/update channel
-   * REQ-05: Callback endpoint with exchange + create Channel
-   * REQ-06: Automatic webhook subscription
-   * REQ-09: Idempotency for phone_number_id
-   * AC-06: exchange code and create Channel
-   * AC-08: Channel includes wabaId, phoneNumberId, status=pending
-   * AC-09: Webhook subscription updates webhookSubscribed=true
-   * AC-12: phone_number_id duplicated for another merchant -> 409
-   * AC-13: phone_number_id duplicated for same merchant -> update (idempotent)
-   */
-  async handleCallback(
-    code: string,
-    merchantId: string,
-  ): Promise<{ channelId: string; displayName: string }> {
-    this.logger.log(`Handling OAuth callback for merchant: ${merchantId}`);
-
-    // 1. Exchange code for access token
-    const tokenResponse = await this.metaProvider.exchangeCodeForToken(code, this.redirectUri);
-    const accessToken = tokenResponse.access_token;
-
-    // 2. Fetch WABA info
-    const wabaInfo = await this.metaProvider.fetchWabaInfo(accessToken);
-
-    if (!wabaInfo.phone_numbers || wabaInfo.phone_numbers.length === 0) {
-      throw new BadRequestException('No phone numbers found in WABA');
-    }
-
-    // Use first phone number (legacy redirect flow; v5 uses the session-info phone_number_id)
-    const phoneNumber = wabaInfo.phone_numbers[0];
-    const { channelId, displayName } = await this.connectChannel(
-      merchantId,
-      this.toWabaData(wabaInfo, phoneNumber, accessToken),
-    );
-    return { channelId, displayName };
   }
 
   /**

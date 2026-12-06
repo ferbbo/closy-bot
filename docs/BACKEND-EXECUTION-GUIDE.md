@@ -171,12 +171,15 @@ Permite a un merchant autenticado conectar su WhatsApp Business Account via Meta
 2. Meta App configurada con Embedded Signup
 3. Variables `META_APP_ID`, `META_APP_SECRET`, `META_CONFIG_ID`
 
+> **S6.2:** el flujo por redirect (`GET /onboarding/whatsapp/start` y `GET /onboarding/whatsapp/callback`) se retiró; ahora responden `404`. Meta dio de baja Embedded Signup v2/v3 y la versión solo se elige con el SDK de JS. Detalle: `docs/setup/meta-embedded-signup.md`.
+
 ### Endpoints
 
 | Método | Endpoint | Descripción |
 |--------|----------|-------------|
-| GET | `/onboarding/whatsapp/start` | Inicia OAuth Meta (redirect) |
-| GET | `/onboarding/whatsapp/callback` | Callback OAuth → crea Channel |
+| GET | `/onboarding/whatsapp/embedded-signup/config` | Datos para lanzar Embedded Signup v5 (`appId`, `configId`, `graphApiVersion`, `state`) + cookie `meta_oauth_state` |
+| POST | `/onboarding/whatsapp/complete` | Cierra el alta: canjea el código, crea el Channel, suscribe la WABA, registra el número y crea las plantillas (S6.1) |
+| POST | `/onboarding/whatsapp/:channelId/register-phone` | Reintenta el registro del número (`/register`) |
 | POST | `/onboarding/whatsapp/:channelId/subscribe-webhook` | Retry webhook subscription |
 | GET | `/channels` | **Lista todos los channels del merchant** |
 | GET | `/channels/:id/health` | Health check del canal |
@@ -185,14 +188,32 @@ Permite a un merchant autenticado conectar su WhatsApp Business Account via Meta
 
 ### Probar con cURL
 
-#### 1. Iniciar Onboarding (manual en navegador)
+#### 1. Conectar WhatsApp (Embedded Signup v5)
+
+El alta la lanza el dashboard con el SDK de JS de Facebook; los dos endpoints que usa se pueden probar con cURL (el `code` y los IDs salen del popup de Meta: `FB.login` y el session info `FINISH`).
 
 ```bash
-# Requiere cookie de sesión activa
-open "http://localhost:3000/onboarding/whatsapp/start"
+# 1) datos de lanzamiento + cookie de state (guarda el state)
+curl -i "http://localhost:3000/onboarding/whatsapp/embedded-signup/config" \
+  -H "Cookie: session_id=<session-id>"
+# → { "appId": "...", "configId": "...", "graphApiVersion": "v27.0", "state": "<uuid>" }
+#   Set-Cookie: meta_oauth_state=<uuid>
+
+# 2) cerrar el alta (code de FB.login, IDs del session info: wabaId = messaging_account_ids[0])
+curl -X POST "http://localhost:3000/onboarding/whatsapp/complete" \
+  -H "Cookie: session_id=<session-id>; meta_oauth_state=<state>" \
+  -H "Content-Type: application/json" \
+  -d '{"code":"<code>","phoneNumberId":"<phone_number_id>","wabaId":"<waba_id>","businessId":"<business_id>","state":"<state>"}'
+# → { "channelId", "displayName", "status": "connected", "statusReason": null,
+#     "webhookSubscribed": true, "templates": { "created": [...], "existing": [], "failed": [] } | null }
 ```
 
-Meta mostrará el flujo de Embedded Signup. Al completar, callback crea el Channel.
+Errores: `403` state inválido o segundo canal en MVP · `400` `invalid_code` / `coexistence_not_supported` / número fuera de la WABA · `409` número de otro comercio · `502` `waba_fetch_failed`. Si `status` es `error` ("Phone registration failed"), reintentar:
+
+```bash
+curl -X POST "http://localhost:3000/onboarding/whatsapp/<channelId>/register-phone" \
+  -H "Cookie: session_id=<session-id>"
+```
 
 #### 2. Listar Channels del Merchant (PR-16)
 
@@ -255,102 +276,50 @@ curl -X POST http://localhost:3000/channels/<channel-id>/retry-webhook \
 
 ---
 
-### Flujo Popup end-to-end (GAP-3 — Conectar WhatsApp desde Dashboard)
+### Flujo Embedded Signup v5 end-to-end (Conectar WhatsApp desde el Dashboard)
 
-> **Nota:** Este flujo no tiene cURL equivalente directo (es un popup browser ↔ parent window). Se documenta la secuencia completa para implementadores y QAs.
+> **Nota:** Este flujo no tiene cURL equivalente completo (ventana de Meta ↔ dashboard). Se documenta la secuencia para implementadores y QAs. Código: `apps/dashboard/src/lib/meta-embedded-signup.ts` y `use-whatsapp-embedded-signup.ts`.
 
 #### Descripción del flujo (Happy path)
 
 ```
-Frontend (popup) ──[GET /onboarding/whatsapp/start]──▶ Backend
-Backend ──[302 redirect]──▶ Meta OAuth (https://facebook.com/dialog/oauth)
-Merchant autoriza en Meta
-Meta ──[GET /onboarding/whatsapp/callback?code=...&state=...]──▶ Backend
+Dashboard ──[GET /onboarding/whatsapp/embedded-signup/config]──▶ Backend
+  ◀── { appId, configId, graphApiVersion, state } + cookie meta_oauth_state
+Dashboard: carga https://connect.facebook.net/en_US/sdk.js, FB.init({ appId, version })
+Click en "Conectar WhatsApp":
+  FB.login({ config_id, response_type: 'code', override_default_response_type: true,
+             extras: { setup: {}, version: 'v5',
+                       features: [{ name: 'whatsapp_business_app_onboarding', enabled: false }] } })
+Meta (ventana) ──[postMessage WA_EMBEDDED_SIGNUP / FINISH]──▶ Dashboard
+  { phone_number_id, messaging_account_ids[0] (= WABA), business_id, is_on_biz_app }
+FB.login callback ──▶ Dashboard: authResponse.code (válido 5 min)
+Dashboard ──[POST /onboarding/whatsapp/complete]──▶ Backend
 Backend:
-  1. Valida state cookie (CSRF)
-  2. Exchange code → accessToken
-  3. Crea Channel en DB
-  4. Responde HTML inline con script:
-     window.opener.postMessage(
-       { type: 'whatsapp-connected', channelId, timestamp },
-       DASHBOARD_URL    ← nunca '*', siempre env var
-     )
-     window.close()   ← popup se cierra automáticamente
-Frontend recibe mensaje type='whatsapp-connected':
-  - Invalida query ['onboarding','progress']
-  - Invalida query ['channels']
-  - Muestra "✅ WhatsApp conectado"
-  - Auto-avanza al siguiente step (si está en wizard)
-```
-
-#### Diagrama de secuencia
-
-```
-Dashboard         Popup               Backend            Meta OAuth
-   |                |                    |                    |
-   |──open popup──▶|                    |                    |
-   |  /onboard/     |──GET /start──────▶|                    |
-   |  whatsapp/start|                    |──302──────────────▶|
-   |                |◀───────────────────────────────(redirect)
-   |                |   (merchant autoriza en Meta)          |
-   |                |◀──GET /callback?code&state─────────────|
-   |                |──GET /callback──▶ |                    |
-   |                |                    |─[valida state]─   |
-   |                |                    |─[exchange code]─  |
-   |                |                    |─[crea Channel]─   |
-   |                |◀──────HTML inline──|                    |
-   |◀─postMessage───|  window.opener.postMessage(...)         |
-   |  {type:'whatsapp-connected', channelId}                  |
-   |                |──window.close()    |                    |
-[invalidate queries]
-[actualiza UI ✅]
+  1. Valida state (cookie vs body) y rechaza is_on_biz_app
+  2. Canjea el code (sin redirect_uri) → accessToken
+  3. Lee la WABA y busca el phone_number_id del session info
+  4. Crea o actualiza el Channel (credenciales cifradas, B5)
+  5. POST /{WABA}/subscribed_apps
+  6. POST /{PHONE_NUMBER_ID}/register (PIN de 6 dígitos)
+  7. Crea las plantillas del catálogo (solo vertical de domicilios + restaurante)
+Dashboard: invalida ['onboarding','progress'] y ['channels'], muestra "✅ WhatsApp conectado"
 ```
 
 #### Error path
 
-```
-Backend detecta error (código inválido, WABA fetch fallido, etc.)
-Backend responde HTML inline con:
-  window.opener.postMessage(
-    { type: 'whatsapp-error', reason: 'invalid_code' | 'waba_fetch_failed' | 'unknown_error', timestamp },
-    DASHBOARD_URL
-  )
-  window.close()
-Frontend muestra Alert accionable con reason.
-```
+| Origen | Qué ve el usuario |
+|--------|-------------------|
+| `CANCEL` (con `current_step`) o ventana cerrada | "No completaste la conexión en la ventana de Meta" |
+| `ERROR` de Meta (`error_message`, `error_code`) | El mensaje y el código de Meta |
+| Cierre con la X en la pantalla final (sin `code`) | "Cerraste la ventana de Meta antes de terminar…" |
+| `400 invalid_code` / `coexistence_not_supported` / `409` / `502 waba_fetch_failed` | Mensaje accionable con el código |
+| Canal creado pero `status: error` (registro del número) | Aviso + botón "Reintentar registro del número" |
 
-#### Edge cases
+#### Seguridad
 
-| Caso | Comportamiento |
-|------|---------------|
-| `window.opener === null` (popup reabierto del historial) | Backend muestra HTML estático: "WhatsApp conectado. Vuelve al dashboard." |
-| Popup cerrado manualmente sin completar OAuth | Frontend detecta `popup.closed` con poll de 500ms → timeout 2s → muestra "No completaste la conexión." |
-| Popup bloqueado por navegador | Frontend detecta `window.open()` retorna `null` → muestra Alert con instrucciones para permitir popups |
-
-#### Variables de entorno requeridas
-
-| Variable | Descripción | Ejemplo |
-|----------|-------------|---------|
-| `DASHBOARD_URL` | URL base del dashboard. Usado como `targetOrigin` en `postMessage`. **Nunca usar `*`** | `http://localhost:3001` |
-
-#### Seguridad: postMessage origin validation
-
-**Backend (envía mensaje):**
-```typescript
-// En meta-oauth.controller.ts
-const dashboardUrl = this.configService.get<string>('DASHBOARD_URL', 'http://localhost:3001');
-window.opener.postMessage({ ... }, dashboardUrl); // targetOrigin explícito
-```
-
-**Frontend (recibe mensaje):**
-```typescript
-// En step-channel.tsx y empty-channels-state.tsx
-const expectedOrigin = new URL(process.env.NEXT_PUBLIC_API_URL!).origin;
-const handleMessage = (event: MessageEvent) => {
-  if (event.origin !== expectedOrigin) return; // Rechaza mensajes de otros orígenes
-  // procesar event.data
-};
-```
+- **Origen del session info:** el dashboard solo acepta mensajes de `https://facebook.com` o `https://*.facebook.com`.
+- **CSRF:** `state` en cookie httpOnly (5 min) que `/complete` compara con el del body.
+- **Dominio autorizado:** el dominio del dashboard debe estar en *Allowed Domains for the JavaScript SDK* de la app de Meta.
 
 ---
 
@@ -1195,10 +1164,7 @@ Ejemplo:
      -d @playbook-ropa-custom.json
    ```
 
-5. **Conectar WhatsApp** (Flujo 2):
-   ```bash
-   open "http://localhost:3000/onboarding/whatsapp/start"
-   ```
+5. **Conectar WhatsApp** (Flujo 2): desde el dashboard, paso Canal (Embedded Signup v5; ver Flujo 2).
 
 6. **Cargar catálogo** (Flujo 3):
    ```bash
@@ -3432,10 +3398,10 @@ En modo MVP, intentar crear un segundo canal WhatsApp retorna `403 Forbidden`.
 ```bash
 # Escenario: merchant ya tiene 1 canal, intenta crear otro
 # FEATURES_MODE=mvp (default)
-curl -X POST http://localhost:3000/onboarding/whatsapp/callback \
-  -H "Cookie: session=<session_token>" \
+curl -X POST http://localhost:3000/onboarding/whatsapp/complete \
+  -H "Cookie: session_id=<session_id>; meta_oauth_state=xyz" \
   -H "Content-Type: application/json" \
-  -d '{"code": "abc123", "state": "xyz"}'
+  -d '{"code": "abc123", "phoneNumberId": "<phone_number_id>", "wabaId": "<waba_id>", "state": "xyz"}'
 
 # Respuesta esperada cuando merchant ya tiene 1 canal:
 # HTTP 403 Forbidden
@@ -3449,10 +3415,10 @@ curl -X POST http://localhost:3000/onboarding/whatsapp/callback \
 ```bash
 # Escenario: modo dev con flag habilitado → permite segundo canal
 # FEATURES_MODE=dev + MULTI_CHANNEL_ENABLED=true
-curl -X POST http://localhost:3000/onboarding/whatsapp/callback \
-  -H "Cookie: session=<session_token>" \
+curl -X POST http://localhost:3000/onboarding/whatsapp/complete \
+  -H "Cookie: session_id=<session_id>; meta_oauth_state=xyz" \
   -H "Content-Type: application/json" \
-  -d '{"code": "abc123", "state": "xyz"}'
+  -d '{"code": "abc123", "phoneNumberId": "<phone_number_id>", "wabaId": "<waba_id>", "state": "xyz"}'
 # Respuesta esperada: 200 OK con channelId
 ```
 

@@ -19,15 +19,11 @@ import { ConfigService } from '@nestjs/config';
 /**
  * E2E tests for WhatsApp Onboarding (Meta Embedded Signup)
  *
- * AC-04: GET /onboarding/whatsapp/start -> 302 + state cookie
- * AC-05: State cookie has correct attributes
- * AC-06: Callback with valid state creates Channel
- * AC-07: Callback with state mismatch -> 403 (redirect with error)
- * AC-08: Channel includes wabaId, phoneNumberId, status
+ * (S6.2: el flujo por redirect —GET /start y GET /callback— se retiró; sus casos viven en la
+ *  suite de Embedded Signup v5 de este archivo, con el Meta Sandbox.)
  * AC-10: Retry webhook subscription endpoint works
  * AC-11: All endpoints require SessionAuthGuard (401 without session)
- * AC-12: phone_number_id duplicated for another merchant -> 409
- * AC-13: phone_number_id duplicated for same merchant -> update (idempotent)
+ * AC-12 / AC-13: duplicados por phone_number_id → suite de Embedded Signup v5 (abajo)
  */
 describe('WhatsApp Onboarding E2E (PR-13)', () => {
   let app: INestApplication;
@@ -42,9 +38,6 @@ describe('WhatsApp Onboarding E2E (PR-13)', () => {
 
     // Create mock for MetaEmbeddedSignupProvider
     mockMetaProvider = {
-      getAuthorizationUrl: jest.fn(),
-      exchangeCodeForToken: jest.fn(),
-      fetchWabaInfo: jest.fn(),
       subscribeWebhook: jest.fn(),
       registerPhoneNumber: jest.fn(),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -78,334 +71,14 @@ describe('WhatsApp Onboarding E2E (PR-13)', () => {
     // Reset all mocks before each test
     jest.clearAllMocks();
 
-    // Setup default mock responses
-    mockMetaProvider.getAuthorizationUrl.mockReturnValue(
-      'https://www.facebook.com/v18.0/dialog/oauth?client_id=123&redirect_uri=http://test&state=abc',
-    );
-
-    mockMetaProvider.exchangeCodeForToken.mockResolvedValue({
-      access_token: 'mock-access-token',
-      token_type: 'bearer',
-    });
-
-    mockMetaProvider.fetchWabaInfo.mockResolvedValue({
-      id: 'waba-123',
-      name: 'Test Business',
-      phone_numbers: [
-        {
-          id: 'phone-456',
-          display_phone_number: '+573001234567',
-          verified_name: 'Test Business',
-        },
-      ],
-    });
-
     mockMetaProvider.subscribeWebhook.mockResolvedValue({ success: true });
   });
 
   describe('AC-11: Authentication required', () => {
-    it('should return 401 for /start without session', async () => {
-      await request(app.getHttpServer()).get('/onboarding/whatsapp/start').expect(401);
-    });
-
     it('should return 401 for retry endpoint without session', async () => {
       await request(app.getHttpServer())
         .post('/onboarding/whatsapp/channel-123/subscribe-webhook')
         .expect(401);
-    });
-  });
-
-  describe('AC-04, AC-05: Start OAuth flow', () => {
-    let sessionCookie: string;
-
-    beforeEach(async () => {
-      // Create merchant + session for auth
-      const merchant = await prisma.merchant.create({
-        data: {
-          name: 'Test Merchant',
-          whatsappNumber: '+573001111111',
-          apiKey: 'test-api-key',
-        },
-      });
-
-      await prisma.session.create({
-        data: {
-          sessionId: 'test-session-id',
-          merchantId: merchant.id,
-          expiresAt: new Date(Date.now() + 86400000), // 24h
-        },
-      });
-
-      sessionCookie = `session_id=test-session-id`;
-    });
-
-    afterEach(async () => {
-      await prisma.session.deleteMany({});
-      await prisma.merchant.deleteMany({});
-    });
-
-    it('AC-04: should redirect to Meta and set state cookie', async () => {
-      const response = await request(app.getHttpServer())
-        .get('/onboarding/whatsapp/start')
-        .set('Cookie', sessionCookie)
-        .expect(302);
-
-      // Check redirect location
-      expect(response.headers.location).toContain('facebook.com');
-      expect(response.headers.location).toContain('oauth');
-
-      // AC-05: Check state cookie attributes
-      const cookies = response.headers['set-cookie'];
-      expect(cookies).toBeDefined();
-      const stateCookie = cookies.find((c: string) => c.startsWith('meta_oauth_state'));
-      expect(stateCookie).toBeDefined();
-      expect(stateCookie).toContain('HttpOnly');
-      expect(stateCookie).toContain('SameSite=Lax');
-    });
-  });
-
-  describe('AC-06, AC-07, AC-08: OAuth callback', () => {
-    let sessionCookie: string;
-    let merchantId: string;
-
-    beforeEach(async () => {
-      const merchant = await prisma.merchant.create({
-        data: {
-          name: 'Test Merchant CB',
-          whatsappNumber: '+573002222222',
-          apiKey: 'test-api-key-cb',
-        },
-      });
-      merchantId = merchant.id;
-
-      await prisma.session.create({
-        data: {
-          sessionId: 'test-session-cb',
-          merchantId: merchant.id,
-          expiresAt: new Date(Date.now() + 86400000),
-        },
-      });
-
-      sessionCookie = `session_id=test-session-cb`;
-    });
-
-    afterEach(async () => {
-      await prisma.channel.deleteMany({});
-      await prisma.session.deleteMany({});
-      await prisma.merchant.deleteMany({});
-    });
-
-    it('AC-06, AC-08: should create Channel on successful callback', async () => {
-      const state = 'test-state-uuid';
-      const code = 'test-auth-code';
-
-      const response = await request(app.getHttpServer())
-        .get(`/onboarding/whatsapp/callback?code=${code}&state=${state}`)
-        .set('Cookie', [sessionCookie, `meta_oauth_state=${state}`])
-        .expect(302);
-
-      expect(response.headers.location).toContain('status=success');
-      expect(response.headers.location).toContain('channelId=');
-
-      // Verify channel created in DB
-      const channel = await prisma.channel.findFirst({
-        where: {
-          merchantId,
-          type: 'WHATSAPP',
-          externalId: 'phone-456',
-        },
-      });
-
-      expect(channel).toBeDefined();
-      expect(channel.wabaId).toBe('waba-123');
-      expect(channel.status).toBe('connected'); // After webhook subscription
-      expect(channel.webhookSubscribed).toBe(true);
-      expect(channel.displayName).toBe('Test Business');
-
-      const credentials = channel.credentials as Record<string, unknown>;
-      expect(credentials.accessToken).toBe('mock-access-token');
-      expect(credentials.phoneNumberId).toBe('phone-456');
-      expect(credentials.wabaId).toBe('waba-123');
-    });
-
-    it('AC-07: should reject callback with state mismatch (403 Forbidden)', async () => {
-      const cookieState = 'state-1';
-      const queryState = 'state-2';
-      const code = 'test-auth-code';
-
-      const response = await request(app.getHttpServer())
-        .get(`/onboarding/whatsapp/callback?code=${code}&state=${queryState}`)
-        .set('Cookie', [sessionCookie, `meta_oauth_state=${cookieState}`])
-        .expect(403);
-
-      expect(response.body.message).toContain('Invalid state parameter');
-
-      // Verify NO channel created
-      const channelCount = await prisma.channel.count({
-        where: { merchantId },
-      });
-      expect(channelCount).toBe(0);
-    });
-    it('S6.1: legacy redirect callback keeps its behavior (redirect_uri, phone_numbers[0], no register)', async () => {
-      const state = 'legacy-state';
-      const response = await request(app.getHttpServer())
-        .get(`/onboarding/whatsapp/callback?code=legacy-code&state=${state}`)
-        .set('Cookie', [sessionCookie, `meta_oauth_state=${state}`])
-        .expect(200);
-
-      expect(response.text).toContain("type: 'whatsapp-connected'");
-      expect(mockMetaProvider.exchangeCodeForToken).toHaveBeenCalledWith(
-        'legacy-code',
-        expect.stringContaining('/onboarding/whatsapp/callback'),
-      );
-      expect(mockMetaProvider.fetchWabaInfo).toHaveBeenCalledWith('mock-access-token');
-      expect(mockMetaProvider.subscribeWebhook).toHaveBeenCalledTimes(1);
-      expect(mockMetaProvider.registerPhoneNumber).not.toHaveBeenCalled();
-
-      const channel = await prisma.channel.findFirst({ where: { merchantId } });
-      expect(channel?.externalId).toBe('phone-456');
-      expect(channel?.status).toBe('connected');
-      const credentials = channel?.credentials as Record<string, unknown>;
-      expect(credentials.registrationPin).toBeUndefined();
-    });
-  });
-
-  describe('AC-12, AC-13: Phone number idempotency', () => {
-    let merchant1Id: string;
-    let sessionCookie1: string;
-    let sessionCookie2: string;
-
-    beforeEach(async () => {
-      // Merchant 1
-      const merchant1 = await prisma.merchant.create({
-        data: {
-          name: 'Merchant 1',
-          whatsappNumber: '+573003333333',
-          apiKey: 'api-key-1',
-        },
-      });
-      merchant1Id = merchant1.id;
-
-      await prisma.session.create({
-        data: {
-          sessionId: 'session-1',
-          merchantId: merchant1.id,
-          expiresAt: new Date(Date.now() + 86400000),
-        },
-      });
-      sessionCookie1 = `session_id=session-1`;
-
-      // Merchant 2
-      const merchant2 = await prisma.merchant.create({
-        data: {
-          name: 'Merchant 2',
-          whatsappNumber: '+573004444444',
-          apiKey: 'api-key-2',
-        },
-      });
-
-      await prisma.session.create({
-        data: {
-          sessionId: 'session-2',
-          merchantId: merchant2.id,
-          expiresAt: new Date(Date.now() + 86400000),
-        },
-      });
-      sessionCookie2 = `session_id=session-2`;
-    });
-
-    afterEach(async () => {
-      await prisma.channel.deleteMany({});
-      await prisma.session.deleteMany({});
-      await prisma.merchant.deleteMany({});
-    });
-
-    it('AC-12: should return 409 if phone number already connected to another merchant', async () => {
-      // Create channel for merchant 1
-      await prisma.channel.create({
-        data: {
-          merchantId: merchant1Id,
-          type: 'WHATSAPP',
-          externalId: 'phone-shared',
-          displayName: 'Shared Phone',
-          credentials: { accessToken: 'token-1' },
-          wabaId: 'waba-shared',
-        },
-      });
-
-      // Merchant 2 tries to connect same phone number
-      mockMetaProvider.fetchWabaInfo.mockResolvedValueOnce({
-        id: 'waba-shared',
-        name: 'Shared WABA',
-        phone_numbers: [
-          {
-            id: 'phone-shared',
-            display_phone_number: '+573005555555',
-            verified_name: 'Shared Business',
-          },
-        ],
-      });
-
-      const state = 'test-state-merchant-2';
-      const response = await request(app.getHttpServer())
-        .get(`/onboarding/whatsapp/callback?code=test-code&state=${state}`)
-        .set('Cookie', [sessionCookie2, `meta_oauth_state=${state}`])
-        .expect(409);
-
-      expect(response.body.message).toContain('already connected');
-    });
-
-    it('AC-13: should update credentials if same merchant reconnects (idempotent)', async () => {
-      // Create initial channel for merchant 1
-      const initialChannel = await prisma.channel.create({
-        data: {
-          merchantId: merchant1Id,
-          type: 'WHATSAPP',
-          externalId: 'phone-reconnect',
-          displayName: 'Initial Name',
-          credentials: { accessToken: 'old-token' },
-          wabaId: 'waba-reconnect',
-          status: 'connected',
-        },
-      });
-
-      // Merchant 1 reconnects same phone number
-      mockMetaProvider.fetchWabaInfo.mockResolvedValueOnce({
-        id: 'waba-reconnect',
-        name: 'Reconnect WABA',
-        phone_numbers: [
-          {
-            id: 'phone-reconnect',
-            display_phone_number: '+573006666666',
-            verified_name: 'Updated Name',
-          },
-        ],
-      });
-
-      mockMetaProvider.exchangeCodeForToken.mockResolvedValueOnce({
-        access_token: 'new-token',
-        token_type: 'bearer',
-      });
-
-      const state = 'test-state-reconnect';
-      const response = await request(app.getHttpServer())
-        .get(`/onboarding/whatsapp/callback?code=test-code&state=${state}`)
-        .set('Cookie', [sessionCookie1, `meta_oauth_state=${state}`])
-        .expect(302);
-
-      expect(response.headers.location).toContain('status=success');
-      expect(response.headers.location).toContain(`channelId=${initialChannel.id}`);
-
-      // Verify channel updated (same ID)
-      const updatedChannel = await prisma.channel.findUnique({
-        where: { id: initialChannel.id },
-      });
-
-      expect(updatedChannel).toBeDefined();
-      expect(updatedChannel.displayName).toBe('Updated Name');
-      const credentials = updatedChannel.credentials as Record<string, unknown>;
-      expect(credentials.accessToken).toBe('new-token');
-      expect(updatedChannel.status).toBe('connected');
     });
   });
 
@@ -602,6 +275,85 @@ describe('WhatsApp Embedded Signup v5 E2E (S6.1, Meta Sandbox)', () => {
     businessId: 'sandbox-business-id',
     state,
     ...extra,
+  });
+
+  it('S6.2: the retired redirect flow (GET /start and GET /callback) returns 404', async () => {
+    await request(app.getHttpServer())
+      .get('/onboarding/whatsapp/start')
+      .set('Cookie', `session_id=${SESSION}`)
+      .expect(404);
+    await request(app.getHttpServer())
+      .get('/onboarding/whatsapp/callback?code=x&state=y')
+      .set('Cookie', [`session_id=${SESSION}`, 'meta_oauth_state=y'])
+      .expect(404);
+    expect(graph.calls()).toHaveLength(0);
+  });
+
+  it('AC-12: returns 409 if the phone number is already connected to another merchant', async () => {
+    const other = await prisma.merchant.create({
+      data: { name: 'Otro dueño', whatsappNumber: '+573009990004', apiKey: 'api-key-es-v5-owner' },
+    });
+    try {
+      await prisma.channel.create({
+        data: {
+          merchantId: other.id,
+          type: 'WHATSAPP',
+          externalId: SANDBOX_APP.phoneNumberId,
+          displayName: 'Ocupado',
+          credentials: { accessToken: 'token-other' },
+          wabaId: SANDBOX_APP.wabaId,
+        },
+      });
+      const { state, cookie } = await getConfig();
+      const res = await complete(cookie, finishBody(state)).expect(409);
+      expect(res.body.message).toContain('already connected');
+      expect(graph.calls().some((c) => c.path.endsWith('/register'))).toBe(false);
+    } finally {
+      await prisma.channel.deleteMany({ where: { merchantId: other.id } });
+      await prisma.merchant.delete({ where: { id: other.id } });
+    }
+  });
+
+  it('AC-13: the same merchant reconnecting updates the same channel (idempotent)', async () => {
+    const initial = await prisma.channel.create({
+      data: {
+        merchantId,
+        type: 'WHATSAPP',
+        externalId: SANDBOX_APP.phoneNumberId,
+        displayName: 'Nombre viejo',
+        credentials: { accessToken: 'old-token' },
+        wabaId: SANDBOX_APP.wabaId,
+        status: 'connected',
+      },
+    });
+    const { state, cookie } = await getConfig();
+    const res = await complete(cookie, finishBody(state)).expect(200);
+
+    expect(res.body.channelId).toBe(initial.id);
+    expect(await prisma.channel.count({ where: { merchantId } })).toBe(1);
+    const updated = await prisma.channel.findUnique({ where: { id: initial.id } });
+    expect(updated?.displayName).toBe(SANDBOX_VERIFIED_NAME);
+    expect((updated?.credentials as Record<string, unknown>).accessToken).toBe(
+      SANDBOX_APP.accessToken,
+    );
+    expect(updated?.status).toBe('connected');
+  });
+
+  it('a second, different phone number is rejected in MVP mode (403 multi-channel)', async () => {
+    await prisma.channel.create({
+      data: {
+        merchantId,
+        type: 'WHATSAPP',
+        externalId: 'another-phone',
+        displayName: 'Primero',
+        credentials: { accessToken: 'tok' },
+        wabaId: 'another-waba',
+      },
+    });
+    const { state, cookie } = await getConfig();
+    const res = await complete(cookie, finishBody(state)).expect(403);
+    expect(res.body.message).toContain('Multi-channel');
+    expect(await prisma.channel.count({ where: { merchantId } })).toBe(1);
   });
 
   it('requires a session for config and complete (401)', async () => {

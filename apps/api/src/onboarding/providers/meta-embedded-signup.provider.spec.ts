@@ -2,10 +2,9 @@ import { MetaEmbeddedSignupProvider } from './meta-embedded-signup.provider';
 
 /**
  * Unit tests for MetaEmbeddedSignupProvider
- * AC-02: should generate auth URL
  * AC-03: should exchange code for token
  */
-describe('AC-02, AC-03: MetaEmbeddedSignupProvider', () => {
+describe('AC-03: MetaEmbeddedSignupProvider', () => {
   let provider: MetaEmbeddedSignupProvider;
   const appId = 'test-app-id';
   const appSecret = 'test-app-secret';
@@ -13,23 +12,6 @@ describe('AC-02, AC-03: MetaEmbeddedSignupProvider', () => {
 
   beforeEach(() => {
     provider = new MetaEmbeddedSignupProvider(appId, appSecret, configId);
-  });
-
-  describe('AC-02: getAuthorizationUrl', () => {
-    it('should generate valid OAuth URL with state', () => {
-      const state = 'test-state-uuid';
-      const redirectUri = 'http://localhost:3000/callback';
-
-      const authUrl = provider.getAuthorizationUrl(state, redirectUri);
-
-      expect(authUrl).toContain('facebook.com');
-      expect(authUrl).toContain('oauth');
-      expect(authUrl).toContain(`client_id=${appId}`);
-      expect(authUrl).toContain(`config_id=${configId}`);
-      expect(authUrl).toContain(`state=${state}`);
-      expect(authUrl).toContain(`redirect_uri=${encodeURIComponent(redirectUri)}`);
-      expect(authUrl).toContain('whatsapp_business_management');
-    });
   });
 
   describe('S6.1: Embedded Signup v5 (SDK de JS)', () => {
@@ -54,18 +36,6 @@ describe('AC-02, AC-03: MetaEmbeddedSignupProvider', () => {
       const url = new URL((global.fetch as jest.Mock).mock.calls[0][0] as string);
       expect(url.searchParams.get('code')).toBe('sdk-code');
       expect(url.searchParams.has('redirect_uri')).toBe(false);
-    });
-
-    it('keeps redirect_uri for the legacy redirect flow', async () => {
-      global.fetch = jest.fn().mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ access_token: 'tok', token_type: 'bearer' }),
-      } as Response);
-
-      await provider.exchangeCodeForToken('legacy-code', 'http://localhost:3000/cb');
-
-      const url = new URL((global.fetch as jest.Mock).mock.calls[0][0] as string);
-      expect(url.searchParams.get('redirect_uri')).toBe('http://localhost:3000/cb');
     });
   });
 
@@ -108,7 +78,6 @@ describe('AC-02, AC-03: MetaEmbeddedSignupProvider', () => {
   describe('AC-03: exchangeCodeForToken', () => {
     it('should exchange code for access_token (mocked)', async () => {
       const code = 'test-code';
-      const redirectUri = 'http://localhost:3000/callback';
 
       // Mock global fetch
       global.fetch = jest.fn().mockResolvedValueOnce({
@@ -119,7 +88,7 @@ describe('AC-02, AC-03: MetaEmbeddedSignupProvider', () => {
         }),
       } as Response);
 
-      const result = await provider.exchangeCodeForToken(code, redirectUri);
+      const result = await provider.exchangeCodeForToken(code);
 
       expect(result.access_token).toBe('mock-access-token');
       expect(result.token_type).toBe('bearer');
@@ -133,7 +102,6 @@ describe('AC-02, AC-03: MetaEmbeddedSignupProvider', () => {
 
     it('should throw error on failed token exchange', async () => {
       const code = 'invalid-code';
-      const redirectUri = 'http://localhost:3000/callback';
 
       global.fetch = jest.fn().mockResolvedValueOnce({
         ok: false,
@@ -141,7 +109,7 @@ describe('AC-02, AC-03: MetaEmbeddedSignupProvider', () => {
         text: async () => 'Bad Request',
       } as Response);
 
-      await expect(provider.exchangeCodeForToken(code, redirectUri)).rejects.toThrow(
+      await expect(provider.exchangeCodeForToken(code)).rejects.toThrow(
         'Meta API token exchange failed',
       );
     });
